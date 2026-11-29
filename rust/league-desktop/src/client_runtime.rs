@@ -733,24 +733,26 @@ impl ClientRuntime {
 
     fn ensure_ready_event_watch(
         &self,
+        candidate: Option<&Arc<LocalClient>>,
+        generation: u64,
         selection_wake_enabled: bool,
-        initial_bench: Option<Vec<u32>>,
     ) {
         #[cfg(test)]
-        let client = if self
-            .fixture_events_disabled
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
-            None
-        } else {
-            self.selected_client()
+        let candidate = candidate.filter(|_| !self.fixture_events_disabled.load(Ordering::Acquire));
+        let client = candidate.filter(|client| client.alive());
+        let Ok(state) = self.state.lock() else {
+            return;
         };
-        #[cfg(not(test))]
-        let client = self.selected_client();
-        let post_game_wake_enabled = self.state.lock().is_ok_and(|state| {
-            let options = &state.room_flow.options;
-            options.honor || options.play_again
-        });
+        if state.generation != generation {
+            return;
+        }
+        let options = &state.room_flow.options;
+        let post_game_wake_enabled = options.honor || options.play_again;
+        let initial_bench = state.snapshot.active.as_ref()
+            .filter(|active| client.is_some_and(|client| client.instance == active.instance))
+            .and_then(|active| active.aux_activity.view())
+            .filter(|view| selection_wake_enabled && view.phase == AuxPhase::ChampSelect)
+            .map(|view| view.bench.clone());
 
         let Ok(mut watch) = self.ready_event_watch.lock() else {
             return;
@@ -776,7 +778,7 @@ impl ClientRuntime {
         if let Some(previous) = watch.take() {
             previous.task.abort();
         }
-        if let Some(client) = client {
+        if let Some(client) = client.cloned() {
             let instance = client.instance;
             let transport = self.transport.clone();
             let wake = Arc::clone(&self.wake);
@@ -847,13 +849,6 @@ impl ClientRuntime {
         if pending_event || nearing_return {
             self.wake.notify_one();
         }
-    }
-
-    fn current_selection_bench(&self) -> Option<Vec<u32>> {
-        let state = self.state.lock().ok()?;
-        let active = state.snapshot.active.as_ref()?;
-        let view = active.aux_activity.view()?;
-        (view.phase == AuxPhase::ChampSelect).then(|| view.bench.clone())
     }
 
     pub(crate) fn fields(
@@ -2093,6 +2088,9 @@ impl ClientRuntime {
                 .and_then(find_client)
                 .or_else(|| (auto_connect && clients.len() == 1).then(|| &clients[0]))
         };
+        // Subscribe as soon as discovery identifies the intended client. A running
+        // client may have passed ReadyCheck before this process sees its first HTTP response.
+        self.ensure_ready_event_watch(candidate, generation, demand.aux);
         let sample = match candidate {
             Some(client) => tokio::time::timeout(
                 Duration::from_secs(4),
@@ -2128,10 +2126,10 @@ impl ClientRuntime {
             if state.generation != generation {
                 return;
             }
-            if snapshot.active.is_some()
-                || state
-                    .manual_client
-                    .is_some_and(|client| !snapshot.known_clients.contains(&client))
+            // An unavailable status read clears the view, but the selected
+            // client can still be running and ready on the next sample.
+            if state.manual_client
+                .is_some_and(|client| !snapshot.known_clients.contains(&client))
             {
                 state.manual_client = None;
             }
@@ -2716,11 +2714,6 @@ pub(crate) async fn monitor(app: AppHandle) {
     loop {
         let demand = CompanionDemand::from_app(&app);
         runtime.refresh(&app, demand).await;
-        let selection_wake_enabled = demand.aux;
-        let initial_bench = selection_wake_enabled
-            .then(|| runtime.current_selection_bench())
-            .flatten();
-        runtime.ensure_ready_event_watch(selection_wake_enabled, initial_bench);
         reconcile_companions(&app);
         let interval = runtime
             .state

@@ -73,10 +73,11 @@ fn champ_select_opens_real_windows() {
             "en"
         },
     };
-    let mut runtime =
-        ClientRuntime::new(false, Default::default()).expect("disconnected fixture runtime");
+    let start_order = champ_select_event_smoke::StartOrder::requested();
+    let mut runtime = ClientRuntime::new(start_order.is_some(), Default::default())
+        .expect("disconnected fixture runtime");
     let mini_client = MiniClient::start();
-    let selection_fixture = champ_select_event_smoke::requested()
+    let selection_fixture = (champ_select_event_smoke::requested() || start_order.is_some())
         .then(|| std::sync::Arc::new(champ_select_event_smoke::SelectionFixture::start()));
     let fixture_root = selection_fixture
         .as_ref()
@@ -133,6 +134,10 @@ fn champ_select_opens_real_windows() {
 }
 
 async fn exercise(app: &AppHandle) {
+    if let Some(order) = champ_select_event_smoke::StartOrder::requested() {
+        champ_select_event_smoke::check_start_order(app, order).await;
+        return;
+    }
     if champ_select_event_smoke::requested() {
         champ_select_event_smoke::check(app).await;
         return;

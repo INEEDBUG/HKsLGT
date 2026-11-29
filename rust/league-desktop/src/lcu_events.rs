@@ -42,6 +42,7 @@ pub(super) async fn watch_ready_events(
     post_game_wake_enabled: Arc<AtomicBool>,
     post_game_pending: Arc<AtomicBool>,
 ) {
+    let mut first_subscription = true;
     while client.alive() {
         let target = match client.target() {
             Ok(target) => target,
@@ -64,6 +65,11 @@ pub(super) async fn watch_ready_events(
         {
             tokio::time::sleep(RECONNECT_DELAY).await;
             continue;
+        }
+
+        if first_subscription {
+            first_subscription = false;
+            wake.notify_one();
         }
 
         let mut bench_deadline = None;

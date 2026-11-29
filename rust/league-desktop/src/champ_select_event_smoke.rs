@@ -1,8 +1,8 @@
 //! Production WSS-to-monitor regression using only a synthetic local LCU peer.
 
 use super::{
-    check_renderer, click, set_preference, wait_for_popup, AppHandle, ClientRuntime, Manager,
-    AUX_WINDOW,
+    check_renderer, click, partial_kiwi_selection_smoke::STOCK_IDLE_MINI, set_preference,
+    wait_for_popup, AppHandle, ClientRuntime, Manager, AUX_WINDOW,
 };
 use crate::client_discovery::LocalClient;
 use rustls::{
@@ -34,6 +34,26 @@ pub(super) fn requested() -> bool {
     std::env::var_os("HKSLGT_SELECTION_EVENT_ONLY").is_some()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StartOrder {
+    LcuDraft,
+    Http404,
+    LobbyFirst,
+    ToolboxFirst,
+}
+
+impl StartOrder {
+    pub(super) fn requested() -> Option<Self> {
+        match std::env::var("HKSLGT_SELECTION_START_ORDER").ok()?.as_str() {
+            "lcu-draft" => Some(Self::LcuDraft),
+            "http-404" => Some(Self::Http404),
+            "lobby-first" => Some(Self::LobbyFirst),
+            "toolbox-first" => Some(Self::ToolboxFirst),
+            _ => panic!("unknown HKSLGT_SELECTION_START_ORDER value"),
+        }
+    }
+}
+
 pub(super) struct SelectionFixture {
     pub port: u16,
     pub root: CertificateDer<'static>,
@@ -60,6 +80,7 @@ struct Scene {
     selection_reads: usize,
     flow_reads: usize,
     posts: Vec<String>,
+    startup_404s: Option<[usize; 2]>,
 }
 
 impl SelectionFixture {
@@ -92,6 +113,7 @@ impl SelectionFixture {
             selection_reads: 0,
             flow_reads: 0,
             posts: Vec::new(),
+            startup_404s: None,
         }));
         let event_senders = Arc::new(Mutex::new(Vec::new()));
         let subscribers = Arc::new(AtomicUsize::new(0));
@@ -244,6 +266,206 @@ impl Drop for SelectionFixture {
             }
         }
     }
+}
+
+fn set_startup_cards(scene: &mut Scene) {
+    scene.http_phase = "ChampSelect";
+    scene.flow_phase = "ChampSelect";
+    scene.queue_id = 0;
+    scene.game_id = 0;
+    scene.champion = 0;
+    scene.bench.clear();
+    scene.selection_override = Some((
+        200,
+        json!({
+            "queueId":0,"gameId":0,"isSpectating":false,"isCustomGame":false,"localPlayerCellId":1,
+            "myTeam":[
+                {"cellId":1,"puuid":PLAYER,"championId":0,"spell1Id":7,"spell2Id":6},
+                {"cellId":2,"championId":55,"spell1Id":4,"spell2Id":32}
+            ],
+            "benchEnabled":true,"allowSubsetChampionPicks":true,"benchChampions":[],
+            "timer":{"phase":"BAN_PICK","isInfinite":false,"adjustedTimeLeftInPhase":9000},
+            "actions":[[{"id":17,"actorCellId":1,"type":"pick","championId":0,"completed":false,"isInProgress":true}]]
+        }),
+    ));
+}
+
+pub(super) async fn check_start_order(app: &AppHandle, order: StartOrder) {
+    let fixture_state = app.state::<Option<Arc<SelectionFixture>>>();
+    let fixture = fixture_state.as_ref().expect("startup TLS fixture");
+    let runtime = app.state::<ClientRuntime>();
+    set_preference(app, AUX_WINDOW, "enabled", true);
+    set_preference(app, AUX_WINDOW, "autoShow", true);
+    let lobby_first = matches!(order, StartOrder::LobbyFirst | StartOrder::ToolboxFirst);
+    {
+        let mut scene = fixture.scene.lock().unwrap();
+        if lobby_first {
+            scene.http_phase = "Lobby";
+            scene.flow_phase = "Lobby";
+            scene.game_id = 0;
+            scene.queue_id = 2400;
+        } else {
+            set_startup_cards(&mut scene);
+        }
+        if order == StartOrder::Http404 {
+            scene.startup_404s = Some([0, 0]);
+        }
+    }
+    let client = Arc::clone(&fixture.client);
+    runtime.use_fixture_clients(if order == StartOrder::ToolboxFirst {
+        vec![]
+    } else {
+        vec![Arc::clone(&client)]
+    });
+    let monitor = tauri::async_runtime::spawn(crate::client_runtime::monitor(app.clone()));
+    if order == StartOrder::ToolboxFirst {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(runtime.selected_client().is_none());
+        assert_eq!(fixture.flow_reads(), 0);
+        assert!(app.get_webview_window("aux").is_none());
+        runtime.use_fixture_clients(vec![Arc::clone(&client)]);
+    }
+    if order == StartOrder::Http404 {
+        let subscribed = fixture.wait_subscribed(Duration::from_secs(4)).await;
+        let reads = fixture.scene.lock().unwrap().startup_404s.unwrap();
+        assert!(
+            subscribed,
+            "HKSLGT_START_ORDER_HTTP404_RED: [{}, {}] phase/session 404s before the first authenticated WSS subscription",
+            reads[0], reads[1]
+        );
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !fixture
+                .scene
+                .lock()
+                .unwrap()
+                .startup_404s
+                .unwrap()
+                .iter()
+                .all(|&count| count > 0)
+            {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("both initial HTTP status routes must return 404");
+    }
+    let lobby_window = if lobby_first {
+        let lobby = wait_for_popup(app, "aux", || {}).await;
+        check_renderer(
+            &lobby,
+            "!!document.querySelector('.aux-activity[data-phase=Lobby]')",
+            "auto-connect shows the existing KIWI lobby before draft",
+            || {},
+        )
+        .await;
+        let hwnd = lobby.hwnd().unwrap();
+        set_startup_cards(&mut fixture.scene.lock().unwrap());
+        Some(hwnd)
+    } else {
+        None
+    };
+    assert!(
+        fixture
+            .wait_for_selection_reads(1, Duration::from_secs(6))
+            .await,
+        "auto-connect did not read the live opening cards for {order:?}"
+    );
+    let state = tokio::time::timeout(Duration::from_secs(6), async {
+        loop {
+            if runtime
+                .selected_client()
+                .is_some_and(|current| current.instance == client.instance)
+            {
+                let (_, state) = runtime
+                    .fields(crate::lcu::aux_activity::NAMESPACE, "state")
+                    .unwrap()
+                    .unwrap();
+                if state["view"]["phase"] != "Lobby" {
+                    break state;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the real monitor did not apply the opening snapshot");
+    if state["view"].is_null() {
+        crate::desktop::show_companion(app, AUX_WINDOW, false)
+            .expect("open the actual Mini for idle proof");
+        let aux = wait_for_popup(app, "aux", || {}).await;
+        check_renderer(
+            &aux,
+            STOCK_IDLE_MINI,
+            "the current zero-ID first cards reproduce the real Mini idle placeholder",
+            || {},
+        )
+        .await;
+        panic!("HKSLGT_START_ORDER_FIRST_CARDS_RED: {order:?} already has live first cards without prior ReadyCheck");
+    }
+    assert_eq!(state["view"]["timerPhase"], "BAN_PICK");
+    assert_eq!(state["view"]["selectionActionable"], false);
+    let aux = wait_for_popup(app, "aux", || {}).await;
+    let hwnd = aux.hwnd().unwrap();
+    if let Some(expected) = lobby_window {
+        assert_eq!(
+            hwnd, expected,
+            "the same Mini transitions from Lobby to first cards"
+        );
+    }
+    check_renderer(&aux, r#"(() => {
+        const cards = [...document.querySelectorAll('.aux-activity[data-phase=ChampSelect] .bench [data-champion-id]')];
+        const own = document.querySelector('.mini-team-member[data-local=true]');
+        const ally = document.querySelector('.mini-team-member[data-local=false]');
+        return cards.length === 2 && [22,103].every(id => cards.some(card =>
+            Number(card.dataset.championId) === id && card.getAttribute('aria-disabled') === 'true' &&
+            card.querySelector('img')?.naturalWidth > 1)) &&
+            !!own?.querySelector('.mini-team-champion-empty') && [7,6].every(id =>
+                own.querySelector('.mini-team-spell[data-spell-id="' + id + '"] img')?.naturalWidth > 1) &&
+            ally?.querySelector('.mini-team-champion[data-champion-id="55"] img')?.naturalWidth > 1 &&
+            [4,32].every(id => ally.querySelector('.mini-team-spell[data-spell-id="' + id + '"] img')?.naturalWidth > 1);
+    })()"#, "late auto-connect renders both real candidate cards and signed-in team spells read-only", || {}).await;
+    aux.eval(
+        r#"
+        window.__TAURI__.core.invoke('league_call', {
+            namespace: 'aux-activity-main', method: 'swapBenchChampion', args: [103]
+        }).then(result => document.documentElement.dataset.startupWrite =
+            result.success === false ? 'blocked' : 'unexpected')
+    "#,
+    )
+    .unwrap();
+    check_renderer(
+        &aux,
+        "document.documentElement.dataset.startupWrite === 'blocked'",
+        "startup presentation alone cannot authorize a swap",
+        || {},
+    )
+    .await;
+    assert!(fixture.scene.lock().unwrap().posts.is_empty());
+
+    {
+        let mut scene = fixture.scene.lock().unwrap();
+        scene.game_id = 7102;
+        scene.queue_id = 2400;
+        scene.champion = 22;
+        scene.bench = vec![103];
+        scene.selection_override = None;
+    }
+    click(&aux, r#".bench [data-champion-id="103"]"#).await;
+    check_renderer(
+        &aux,
+        r#"
+        document.querySelector('.current-champion[data-champion-id="103"] img')?.naturalWidth > 1 &&
+        document.querySelector('.bench [data-champion-id="22"] img')?.naturalWidth > 1
+    "#,
+        "fresh numbered KIWI permits one swap and the live readback reaches the same Mini",
+        || {},
+    )
+    .await;
+    assert_eq!(fixture.scene.lock().unwrap().posts, [SWAP_AHRI]);
+    assert_eq!(aux.hwnd().unwrap(), hwnd);
+    println!("HKSLGT_START_ORDER_PASS: {order:?}; actual auto-connect, decoded opening cards, one verified later bench POST");
+    monitor.abort();
+    let _ = aux.close();
 }
 
 pub(super) async fn check(app: &AppHandle) {
@@ -647,6 +869,15 @@ async fn check_opening_event(app: &AppHandle, fixture: &SelectionFixture, aux: &
                 stage: crate::desktop::aux_window::AuxStage::Selection, ..
             }
         ));
+        if phase_missing {
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while runtime.selected_client().is_some() {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            })
+            .await
+            .expect("known non-ARAM flow with an absent direct phase clears the active snapshot");
+        }
     }
     assert_eq!(fixture.scene.lock().unwrap().posts, [SWAP_AHRI]);
     println!("HKSLGT_FIRST_CARD_EVENT_CONFLICT_PASS: ranked ReadyCheck defeats stale cards on phase 404, ReadyCheck and ChampSelect");
@@ -660,11 +891,11 @@ async fn check_opening_event(app: &AppHandle, fixture: &SelectionFixture, aux: &
         scene.champion = 103;
         scene.selection_override = None;
     }
-    runtime.select(app, Some(fixture.client.instance)).expect("reconnect the synthetic LCU");
     runtime.refresh_soon();
     check_renderer(aux, r#"
         document.querySelector('.aux-activity[data-phase=ChampSelect] .current-champion[data-champion-id="103"] img')?.naturalWidth === 3
-    "#, "the fixture returns to the valid ARAM draft before testing disabled demand", || {}).await;
+    "#, "the selected client recovers its valid draft without another manual connection", || {}).await;
+    assert!(runtime.selected_client().is_some_and(|client| client.instance == fixture.client.instance));
 }
 
 async fn bench_visible(
@@ -803,7 +1034,7 @@ fn serve_connection(
         }
         serve_websocket(prefixed, event_senders, subscribers, stop)
     } else {
-        serve_http(prefixed, &header, scene)
+        serve_http(prefixed, &header, scene, &subscribers)
     }
 }
 
@@ -871,6 +1102,7 @@ fn serve_http<S: Read + Write>(
     stream: S,
     header: &str,
     scene: Arc<Mutex<Scene>>,
+    subscribers: &AtomicUsize,
 ) -> io::Result<()> {
     let mut request = header.lines().next().unwrap_or("").split_whitespace();
     let method = request.next().unwrap_or("");
@@ -917,10 +1149,28 @@ fn serve_http<S: Read + Write>(
         (200, "image/png", png)
     } else {
         let mut scene = scene.lock().unwrap();
+        let boot_missing = |failed: &mut Option<[usize; 2]>, index: usize| {
+            failed.as_mut().is_some_and(|per_route| {
+                if per_route[index] == 0 || subscribers.load(Ordering::Acquire) == 0 {
+                    per_route[index] += 1;
+                    true
+                } else {
+                    false
+                }
+            })
+        };
         let result = match (method, path) {
-            ("GET", "/lol-gameflow/v1/gameflow-phase") if scene.phase_missing => (404, Value::Null),
+            ("GET", "/lol-gameflow/v1/gameflow-phase")
+                if scene.phase_missing || boot_missing(&mut scene.startup_404s, 0) =>
+            {
+                (404, Value::Null)
+            }
             ("GET", "/lol-gameflow/v1/gameflow-phase") => (200, json!(scene.http_phase)),
-            ("GET", "/lol-gameflow/v1/session") if scene.flow_missing => (404, Value::Null),
+            ("GET", "/lol-gameflow/v1/session")
+                if scene.flow_missing || boot_missing(&mut scene.startup_404s, 1) =>
+            {
+                (404, Value::Null)
+            }
             ("GET", "/lol-gameflow/v1/session") => {
                 scene.flow_reads += 1;
                 let mode = if scene.queue_id == 2400 {
@@ -928,15 +1178,28 @@ fn serve_http<S: Read + Write>(
                 } else {
                     "ARAM"
                 };
-                (
-                    200,
-                    json!({
-                        "phase":scene.flow_phase,
-                        "gameData":{"gameId":scene.game_id,"isCustomGame":false,"queue":{"id":scene.queue_id,"name":mode,"gameMode":mode,"type":mode}},
-                        "map":{"name":"Howling Abyss","gameMode":mode,"assets":{}}
-                    }),
-                )
+                let queue = if scene.queue_id == 0 {
+                    json!({"id":0})
+                } else {
+                    json!({"id":scene.queue_id,"name":mode,"gameMode":mode,"type":mode})
+                };
+                let mut result = json!({
+                    "phase":scene.flow_phase,
+                    "gameData":{"gameId":scene.game_id,"isCustomGame":false,"queue":queue}
+                });
+                if scene.queue_id != 0 {
+                    result["map"] = json!({"name":"Howling Abyss","gameMode":mode,"assets":{}});
+                }
+                (200, result)
             }
+            ("GET", "/lol-lobby/v2/lobby") if scene.http_phase == "Lobby" => (
+                200,
+                json!({
+                    "partyId":"startup-fixture-party","gameConfig":{"queueId":2400,"gameMode":"KIWI","isCustom":false},
+                    "localMember":{"puuid":PLAYER,"isLeader":true},
+                    "members":[{"puuid":PLAYER,"isLeader":true}],"invitations":[]
+                }),
+            ),
             ("GET", "/lol-summoner/v1/current-summoner") => (
                 200,
                 json!({"puuid":PLAYER,"summonerId":1,"gameName":"Synthetic","tagLine":"TEST"}),
@@ -973,9 +1236,9 @@ fn serve_http<S: Read + Write>(
                     {"id":103,"name":"Synthetic Ahri","alias":"Ahri","squarePortraitPath":"/lol-game-data/assets/v1/champion-icons/103.png"}
                 ]),
             ),
-            ("GET", "/lol-game-data/assets/v1/summoner-spells.json") => (
-                200, super::mini_client_fixture::fixture_spells()
-            ),
+            ("GET", "/lol-game-data/assets/v1/summoner-spells.json") => {
+                (200, super::mini_client_fixture::fixture_spells())
+            }
             ("GET", "/lol-game-data/assets/v1/perks.json")
             | ("GET", "/lol-game-data/assets/v1/items.json")
             | ("GET", "/lol-game-data/assets/v1/cherry-augments.json") => (200, json!([])),

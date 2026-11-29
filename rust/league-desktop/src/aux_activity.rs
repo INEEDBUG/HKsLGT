@@ -241,9 +241,19 @@ impl AuxActivity {
         let opening_cards = signed_in.zip(select.and_then(opening_card_slot))
             .is_some_and(|(player, slot)| {
                 let owner = known_puuid(slot["puuid"].as_str());
-                // A direct session can omit the PUUID of its unique local cell.
-                owner.map_or(!observed.presentation_only && observed.accepted_ready_mode.is_some(),
-                    |owner| owner == player)
+                // The live local cell and current-champion endpoint can agree on
+                // an unpicked slot before the roster supplies its PUUID.
+                owner.map_or(
+                    !observed.presentation_only && (observed.accepted_ready_mode.is_some()
+                        || observed.current_champion == Some(0)),
+                    |owner| owner == player,
+                )
+            });
+        let opening_live_bench = opening_cards && !observed.presentation_only
+            && observed.current_champion.is_none_or(|id| id == 0)
+            && select.is_some_and(|draft| {
+                draft["benchEnabled"] == true
+                    && flow.is_none_or(|flow| opening_metadata_matches(draft, flow))
             });
         // Initial KIWI cards can arrive before either endpoint assigns a game ID.
         // A lagging ReadyCheck can still identify the queue for the read-only view.
@@ -280,8 +290,9 @@ impl AuxActivity {
                 let confirms_live_pick = same_pick()
                     && (phase.is_empty() || (signed_in.is_some() && same_aram_queue));
                 let confirms_opening = opening_cards
-                    && flow.queue_id().and_then(AramMode::from_queue_id).is_some()
-                    && compatible_ids(flow.queue_id(), draft_queue);
+                    && compatible_ids(flow.queue_id(), draft_queue)
+                    && (flow.queue_id().and_then(AramMode::from_queue_id).is_some()
+                        || (phase.is_empty() && opening_live_bench));
                 compatible_ids(select_game, flow_game)
                     && ((flow.phase == "ChampSelect" && (same_game || confirms_live_pick || confirms_opening))
                         || (flow.phase == "ReadyCheck" && same_game))
@@ -409,6 +420,9 @@ impl AuxActivity {
         let game_mode = match identity {
             QueueIdentity::Aram(mode) => Some(mode),
             QueueIdentity::Unknown if fallback_mode.is_some() => fallback_mode,
+            // Attaching in ChampSelect may miss the ready context entirely. The
+            // current board is visible while the queue remains unconfirmed.
+            QueueIdentity::Unknown if in_selection && opening_live_bench => None,
             _ if owns_live_bench && queue.is_none() => None,
             QueueIdentity::Other => return Self::Inactive,
             QueueIdentity::Unknown => return Self::Unconfirmed,
@@ -833,11 +847,15 @@ pub(crate) fn opening_event_is_current(
     let owner = known_puuid(slot["puuid"].as_str());
     Some(owner.is_some() && owner == player && flow.is_none_or(|flow| {
         matches!(flow.phase.as_str(), "" | "Matchmaking" | "ReadyCheck" | "ChampSelect")
-            && compatible_ids(game_id(flow), positive_id(&select["gameId"]))
-            && compatible_ids(flow.queue_id(), positive_id(&select["queueId"]))
-            && QueueIdentity::from_lcu(flow.queue_id(), flow.aux_game_mode()) != QueueIdentity::Other
-            && flow.game_data.as_ref().is_none_or(|data| data.is_custom_game != Some(true))
+            && opening_metadata_matches(select, flow)
     }))
+}
+
+fn opening_metadata_matches(select: &Value, flow: &GameflowSession) -> bool {
+    compatible_ids(game_id(flow), positive_id(&select["gameId"]))
+        && compatible_ids(flow.queue_id(), positive_id(&select["queueId"]))
+        && QueueIdentity::from_lcu(flow.queue_id(), flow.aux_game_mode()) != QueueIdentity::Other
+        && flow.game_data.as_ref().is_none_or(|data| data.is_custom_game != Some(true))
 }
 
 fn opening_card_slot(select: &Value) -> Option<&Value> {
@@ -1573,6 +1591,44 @@ mod tests {
         let mut another_player = selection.clone();
         another_player["myTeam"][1]["puuid"] = json!("other");
         assert!(observe(&another_player, None).view().is_none());
+    }
+
+    #[test]
+    fn a_new_connection_projects_the_live_unpicked_bench_before_queue_data() {
+        let flow: GameflowSession = serde_json::from_value(json!({
+            "phase": "ChampSelect", "gameData": {"gameId": 0}
+        })).unwrap();
+        let cards = json!({
+            "gameId":0, "queueId":0, "localPlayerCellId":0,
+            "benchEnabled":true, "allowSubsetChampionPicks":true,
+            "timer":{"phase":"BAN_PICK", "adjustedTimeLeftInPhase":8000},
+            "myTeam":[{"cellId":0, "championId":0, "spell1Id":7}]
+        });
+        let project = |phase, selection: &Value, flow: &GameflowSession, current, event| {
+            AuxActivity::project_observed(phase, Some(flow), None, None,
+                AuxSelectionObservation {
+                    session: Some(selection), current_champion: current,
+                    player: Some("owner"), presentation_only: event, ..Default::default()
+                })
+        };
+        for phase in ["ChampSelect", ""] {
+            let activity = project(phase, &cards, &flow, Some(0), false);
+            let view = activity.view().unwrap();
+            assert_eq!(view.phase, AuxPhase::ChampSelect);
+            assert!(view.bench_enabled);
+            assert!(view.game_mode.is_none() && !view.selection_actionable);
+        }
+        assert!(project("ChampSelect", &cards, &flow, Some(0), true).view().is_none());
+        assert!(project("ChampSelect", &cards, &flow, Some(103), false).view().is_none());
+
+        let mut foreign = cards.clone();
+        foreign["myTeam"][0]["puuid"] = json!("another-owner");
+        assert!(project("ChampSelect", &foreign, &flow, Some(0), false).view().is_none());
+
+        let ranked: GameflowSession = serde_json::from_value(json!({
+            "phase": "ReadyCheck", "gameData": {"gameId": 99, "queue": {"id": 420}}
+        })).unwrap();
+        assert!(project("ChampSelect", &cards, &ranked, Some(0), false).view().is_none());
     }
 
     #[test]
