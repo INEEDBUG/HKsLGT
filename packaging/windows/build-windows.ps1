@@ -114,6 +114,8 @@ try {
     foreach ($case in @(
       'ready_check_event_wakes_monitor_and_accepts_once_with_slow_lcu_reads',
       'second_ready_check_after_accept_is_accepted_again_without_intermediate_champ_select',
+      'an_answered_ready_check_can_be_reused_after_a_teammate_times_out',
+      'second_ready_check_retries_when_the_requeue_event_beats_http_gameflow',
       'new_pending_ready_check_restarts_accept_delay_after_delete_create',
       'missing_direct_ready_check_never_accepts_stale_search_pending',
       'polling_baseline_accept_waits_for_next_two_second_monitor_tick',

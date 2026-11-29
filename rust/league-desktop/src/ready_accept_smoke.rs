@@ -1417,6 +1417,93 @@ fn second_ready_check_after_accept_is_accepted_again_without_intermediate_champ_
     });
 }
 
+async fn accept_and_observe_first_ready_check(
+    app: &tauri::App,
+    client: &Arc<LocalClient>,
+    fixture: &mut ReadyFixture,
+) {
+    fixture.ready_check();
+    fixture.emit_ready_event("Create", "None");
+    fixture
+        .receive_post(Duration::from_millis(950))
+        .await
+        .expect("the first ready check should be accepted");
+    assert_eq!(fixture.readiness(), ("Accepted".into(), "Accepted".into()));
+    // Read the acknowledged answer over HTTP. The socket may omit the Accepted update.
+    app.state::<ClientRuntime>()
+        .sample_fixture(app.handle(), client)
+        .await;
+    // Let the first POST's own refresh settle before sending the next socket event.
+    tokio::time::sleep(Duration::from_millis(160)).await;
+}
+
+#[test]
+#[ignore = "requires a disposable Windows desktop runner; reuses the same id-less ready resource"]
+fn an_answered_ready_check_can_be_reused_after_a_teammate_times_out() {
+    let mut fixture = ReadyFixture::start(2400);
+    let (app, client) = app_with_runtime(&fixture);
+    let app_handle = app.handle().clone();
+    tauri::async_runtime::block_on(async {
+        consume_startup_refresh(&app).await;
+        let monitor = tauri::async_runtime::spawn(monitor(app_handle));
+        assert!(wait_for_lobby(&app, &fixture).await);
+        assert!(fixture.wait_subscribed(Duration::from_secs(3)).await);
+        accept_and_observe_first_ready_check(&app, &client, &mut fixture).await;
+
+        // The resource is reused, and the new notice gets ahead of the direct response.
+        fixture.emit_ready("None");
+        fixture.emit_ready("None");
+        assert!(fixture.receive_post(Duration::from_millis(140)).await.is_none());
+        fixture.requeue_ready_check_without_phase_change();
+        let started = Instant::now();
+        let second = fixture
+            .receive_post(Duration::from_millis(950))
+            .await
+            .expect("the confirmed new Pending response should rearm one acceptance");
+        println!("Reused ready-check resource accepted in {:?}", second - started);
+        fixture.emit_ready("None");
+        assert!(fixture.receive_post(Duration::from_millis(230)).await.is_none());
+        assert_eq!(fixture.post_count(), 2);
+        monitor.abort();
+    });
+}
+
+#[test]
+#[ignore = "requires a disposable Windows desktop runner; tests the first new event preceding HTTP gameflow"]
+fn second_ready_check_retries_when_the_requeue_event_beats_http_gameflow() {
+    let mut fixture = ReadyFixture::start(2400);
+    let (app, client) = app_with_runtime(&fixture);
+    let app_handle = app.handle().clone();
+    tauri::async_runtime::block_on(async {
+        consume_startup_refresh(&app).await;
+        let monitor = tauri::async_runtime::spawn(monitor(app_handle));
+        assert!(wait_for_lobby(&app, &fixture).await);
+        assert!(fixture.wait_subscribed(Duration::from_secs(3)).await);
+        accept_and_observe_first_ready_check(&app, &client, &mut fixture).await;
+
+        fixture.scene.lock().unwrap().phase = "Matchmaking".into();
+        fixture.emit_phase("Matchmaking");
+        assert!(wait_for_phase(&app, "Matchmaking", Duration::from_secs(1)).await);
+
+        // Only search and the event have advanced. The fresh phase still disallows accepting.
+        fixture.scene.lock().unwrap().response = "None".into();
+        fixture.emit_ready("None");
+        assert!(fixture.receive_post(Duration::from_millis(180)).await.is_none());
+
+        // The phase endpoint catches up without an additional WebSocket event.
+        fixture.requeue_ready_check_without_phase_change();
+        let started = Instant::now();
+        let second = fixture
+            .receive_post(Duration::from_millis(950))
+            .await
+            .expect("early pending event must lead to one fresh retry before the normal poll");
+        println!("Second ready check accepted after HTTP caught up in {:?}", second - started);
+        assert!(fixture.receive_post(Duration::from_millis(230)).await.is_none());
+        assert_eq!(fixture.post_count(), 2);
+        monitor.abort();
+    });
+}
+
 #[test]
 #[ignore = "requires a disposable Windows desktop runner; verifies a new pending round restarts its delay"]
 fn new_pending_ready_check_restarts_accept_delay_after_delete_create() {

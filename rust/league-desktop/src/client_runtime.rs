@@ -1649,29 +1649,45 @@ impl ClientRuntime {
         }).unwrap_or_default()
     }
 
+    fn next_ready_poll(&self, now: Instant) -> Option<Duration> {
+        let watch = self.ready_event_watch.lock().ok()?;
+        let rounds = watch.as_ref()?.rounds.lock().ok()?;
+        rounds.next_ready_poll(now)
+    }
+
     fn verify_ready_read(
         &self,
         instance: ClientInstance,
         before: lcu_events::ReadyRound,
-        in_progress: bool,
+        read: Option<lcu_events::ReadyHttpRead>,
     ) -> (lcu_events::ReadyRound, bool) {
         if let Ok(watch) = self.ready_event_watch.lock() {
             if let Some(watch) = watch.as_ref().filter(|watch| watch.instance == instance) {
                 if let Ok(mut rounds) = watch.rounds.lock() {
-                    let verified = in_progress && rounds.confirm_http(before);
+                    let verified = read.is_some_and(|read| rounds.confirm_http(before, read));
                     return (rounds.current(), verified);
                 }
             }
         }
         let after = lcu_events::ReadyRound::default();
+        let in_progress = matches!(
+            read,
+            Some(lcu_events::ReadyHttpRead::Pending | lcu_events::ReadyHttpRead::Answered)
+        );
         (after, in_progress && before == after)
     }
 
-    async fn read_aux_room(&self, target: &LcuTarget<'_>, instance: ClientInstance, phase: &str, enabled: bool) -> RoomReads {
+    async fn read_aux_room(
+        &self,
+        target: &LcuTarget<'_>,
+        instance: ClientInstance,
+        phase: &str,
+        enabled: bool,
+        before: lcu_events::ReadyRound,
+    ) -> RoomReads {
         if !enabled || !matches!(phase, "Lobby" | "Matchmaking" | "ReadyCheck") {
             return RoomReads::default();
         }
-        let before = self.ready_round(instance);
         let direct_ready = async {
             if phase != "ReadyCheck" {
                 return None;
@@ -1687,12 +1703,21 @@ impl ClientRuntime {
         .await;
         let search_read = search_result.is_some();
         let mut search = search_result.flatten().filter(Value::is_object);
-        let ready = direct_ready.as_ref().and_then(Option::as_ref);
-        let in_progress = ready.is_some_and(|ready| {
-            ready["state"] == "InProgress"
-                && matches!(ready["playerResponse"].as_str(), Some("None" | "Accepted" | "Declined"))
-        });
-        let (after, ready_verified) = self.verify_ready_read(instance, before, in_progress);
+        use lcu_events::ReadyHttpRead;
+        let read = if phase == "Matchmaking" {
+            Some(ReadyHttpRead::Matchmaking)
+        } else {
+            direct_ready
+                .as_ref()
+                .and_then(Option::as_ref)
+                .filter(|ready| ready["state"] == "InProgress")
+                .and_then(|ready| match ready["playerResponse"].as_str() {
+                    Some("None") => Some(ReadyHttpRead::Pending),
+                    Some("Accepted" | "Declined") => Some(ReadyHttpRead::Answered),
+                    _ => None,
+                })
+        };
+        let (after, ready_verified) = self.verify_ready_read(instance, before, read);
         if phase == "ReadyCheck" {
             if ready_verified {
                 // The nested search result can still hold the previous round's answer.
@@ -1785,6 +1810,7 @@ impl ClientRuntime {
             .state
             .lock()
             .is_ok_and(|s| s.room_flow.options.search || s.room_flow.options.accept);
+        let ready_before = self.ready_round(client.instance);
         let phase_read = self.transport.read_phase(&target);
         let summoner_read = self.transport.read_current_summoner(&target);
         tokio::pin!(phase_read, summoner_read);
@@ -1878,7 +1904,9 @@ impl ClientRuntime {
             }
         };
         let (selection, current_champion, reads) = join3(
-            select, own_champion, self.read_aux_room(&target, client.instance, raw_phase, demand.aux || room_enabled)
+            select,
+            own_champion,
+            self.read_aux_room(&target, client.instance, raw_phase, demand.aux || room_enabled, ready_before),
         ).await;
         let (selection, selection_from_event) = selection?;
         let presentation_only = selection_from_event || phase_from_event;
@@ -2211,6 +2239,7 @@ impl ClientRuntime {
             return stale();
         };
         let target = client.target().map_err(|e| e.to_string())?;
+        let ready_before = self.ready_round(client.instance);
         let phase = self
             .transport
             .read_phase(&target)
@@ -2222,7 +2251,7 @@ impl ClientRuntime {
         let (summoner, flow, reads) = join3(
             self.transport.read_current_summoner(&target),
             optional_lcu(self.transport.read_gameflow_session(&target)),
-            self.read_aux_room(&target, client.instance, &phase, true),
+            self.read_aux_room(&target, client.instance, &phase, true, ready_before),
         )
         .await;
         if matches!(action, RoomAction::AcceptReadyCheck | RoomAction::DeclineReadyCheck)
@@ -2674,7 +2703,13 @@ pub(crate) async fn monitor(app: AppHandle) {
                 let post_game = runtime.post_game_writes.try_lock().ok().and_then(|_writer| {
                     state.post_game.next_wake(&state.room_flow.options, now)
                 });
-                room.into_iter().chain(post_game).fold(interval, Duration::min)
+                let ready = state
+                    .room_flow
+                    .options
+                    .accept
+                    .then(|| runtime.next_ready_poll(now))
+                    .flatten();
+                room.into_iter().chain(ready).chain(post_game).fold(interval, Duration::min)
             });
         let _ = tokio::time::timeout(interval, runtime.wake.notified()).await;
     }

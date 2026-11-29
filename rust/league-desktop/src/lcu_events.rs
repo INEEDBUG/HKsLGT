@@ -23,6 +23,8 @@ const POST_GAME_SEQUENCE: &str = "/lol-pre-end-of-game/v1/currentSequenceEvent";
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 const PROCESS_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 const BENCH_EVENT_COALESCE: Duration = Duration::from_millis(50);
+const READY_RECHECK_INTERVAL: Duration = Duration::from_millis(125);
+const READY_RECHECK_WINDOW: Duration = Duration::from_millis(1200);
 const MAX_DRAFT_SESSION_BYTES: usize = 256 * 1024;
 
 pub(super) async fn watch_ready_events(
@@ -130,12 +132,22 @@ pub(super) struct ReadyRound {
     pub(super) closed: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReadyHttpRead {
+    Matchmaking,
+    Pending,
+    Answered,
+}
+
 #[derive(Default)]
 pub(super) struct ReadyEventDeduper {
     phase: Option<String>,
     ready_pending: bool,
     seen_ready: bool,
     reopen_after_disconnect: bool,
+    confirmed_requeue: bool,
+    confirmed_answer: bool,
+    ready_recheck_until: Option<Instant>,
     round: ReadyRound,
     bench: Option<Vec<u32>>,
     draft_session: Option<Arc<Value>>,
@@ -179,6 +191,7 @@ impl ReadyEventDeduper {
         self.phase = None;
         self.ready_pending = false;
         self.reopen_after_disconnect = self.round.closed;
+        self.ready_recheck_until = None;
         let had_draft = self.clear_draft_session();
         self.post_game_ballot = None;
         self.post_game_sequence = None;
@@ -199,12 +212,45 @@ impl ReadyEventDeduper {
         self.bench = bench;
     }
 
-    pub(super) fn confirm_http(&mut self, started_in: ReadyRound) -> bool {
-        if self.round != started_in || (self.round.closed && !self.reopen_after_disconnect) {
+    pub(super) fn confirm_http(&mut self, started_in: ReadyRound, read: ReadyHttpRead) -> bool {
+        if self.round != started_in {
             return false;
         }
+
+        if read == ReadyHttpRead::Matchmaking {
+            if self.seen_ready && !self.confirmed_requeue {
+                self.leave();
+                self.confirmed_requeue = true;
+            }
+            return false;
+        }
+
+        let pending = read == ReadyHttpRead::Pending;
+        if self.round.closed && !self.reopen_after_disconnect && !(self.confirmed_requeue && pending)
+        {
+            return false;
+        }
+        // Some checks reuse the same resource and gameflow phase after a teammate times out.
+        if pending && self.confirmed_answer {
+            self.round.closed = true;
+        }
         self.enter();
+        if !pending && !self.confirmed_answer {
+            // The socket can omit the Accepted update that normally resets its pending edge.
+            self.ready_pending = false;
+        }
+        self.confirmed_answer = !pending;
+        if pending {
+            self.ready_recheck_until = None;
+        }
         true
+    }
+
+    pub(super) fn next_ready_poll(&self, now: Instant) -> Option<Duration> {
+        self.ready_recheck_until
+            .and_then(|until| until.checked_duration_since(now))
+            .filter(|remaining| !remaining.is_zero())
+            .map(|remaining| remaining.min(READY_RECHECK_INTERVAL))
     }
 
     fn enter(&mut self) {
@@ -213,6 +259,7 @@ impl ReadyEventDeduper {
             self.round.closed = false;
         }
         self.reopen_after_disconnect = false;
+        self.confirmed_requeue = false;
         self.seen_ready = true;
     }
 
@@ -220,6 +267,10 @@ impl ReadyEventDeduper {
         let changed = !self.round.closed;
         self.round.closed = true;
         self.reopen_after_disconnect = false;
+        if changed {
+            self.confirmed_requeue = false;
+        }
+        self.confirmed_answer = false;
         self.ready_pending = false;
         changed
     }
@@ -245,9 +296,16 @@ impl ReadyEventDeduper {
                 let wake = match phase.as_str() {
                     "ReadyCheck" => {
                         self.enter();
+                        self.ready_recheck_until = Some(Instant::now() + READY_RECHECK_WINDOW);
                         true
                     }
-                    other => (self.seen_ready && self.leave()) || other == "ChampSelect",
+                    other => {
+                        self.ready_recheck_until = None;
+                        if other != "Matchmaking" {
+                            self.confirmed_requeue = false;
+                        }
+                        (self.seen_ready && self.leave()) || other == "ChampSelect"
+                    }
                 };
                 self.phase = Some(phase);
                 (wake || post_game || selection_cleared).then_some(EventWake {
@@ -257,12 +315,17 @@ impl ReadyEventDeduper {
                     selection: selection_cleared && !wake,
                 })
             }
-            EventSignal::Closed => self.leave().then_some(EventWake {
-                immediate: true,
-                bench_changed: false,
-                post_game: false,
-                selection: false,
-            }),
+            EventSignal::Closed => {
+                if self.round.closed {
+                    return None;
+                }
+                self.leave();
+                self.ready_recheck_until = None;
+                Some(EventWake {
+                    immediate: true,
+                    ..EventWake::default()
+                })
+            }
             EventSignal::Response { pending, created } => {
                 // A resource recreation can occur without an intervening phase poll.
                 // Duplicate Create/Update on the same open resource consumes no new round.
@@ -273,16 +336,20 @@ impl ReadyEventDeduper {
                 if created || (!self.round.closed && pending) {
                     self.enter();
                 }
-                if self.round.closed {
+                if self.round.closed
+                    && !(pending
+                        && (self.confirmed_requeue || self.phase.as_deref() == Some("Matchmaking")))
+                {
                     return None;
                 }
                 let changed = self.ready_pending != pending;
                 self.ready_pending = pending;
-                (changed && pending).then_some(EventWake {
-                    immediate: true,
-                    bench_changed: false,
-                    post_game: false,
-                    selection: false,
+                (changed && pending).then(|| {
+                    self.ready_recheck_until = Some(Instant::now() + READY_RECHECK_WINDOW);
+                    EventWake {
+                        immediate: true,
+                        ..EventWake::default()
+                    }
                 })
             }
             EventSignal::DraftSession {
@@ -543,7 +610,8 @@ fn bench_signature(data: &Value) -> Option<Vec<u32>> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ReadyEventDeduper, GAMEFLOW_PHASE, POST_GAME_BALLOT, POST_GAME_SEQUENCE, READY_CHECK,
+        ReadyEventDeduper, ReadyHttpRead, GAMEFLOW_PHASE, POST_GAME_BALLOT, POST_GAME_SEQUENCE,
+        READY_CHECK,
     };
     use std::time::{Duration, Instant};
 
@@ -681,21 +749,21 @@ mod tests {
     fn reconnect_can_recover_an_ended_round_but_does_not_rearm_an_open_one() {
         let mut state = ReadyEventDeduper::default();
         let first = state.current();
-        assert!(state.confirm_http(first));
+        assert!(state.confirm_http(first, ReadyHttpRead::Pending));
         state.socket_lost();
-        assert!(state.confirm_http(first));
+        assert!(state.confirm_http(first, ReadyHttpRead::Pending));
         assert!(state.current() == first);
         assert!(state.leave());
         let closed = state.current();
-        assert!(!state.confirm_http(first));
-        assert!(!state.confirm_http(closed));
+        assert!(!state.confirm_http(first, ReadyHttpRead::Pending));
+        assert!(!state.confirm_http(closed, ReadyHttpRead::Pending));
         state.socket_lost();
-        assert!(state.confirm_http(closed));
+        assert!(state.confirm_http(closed, ReadyHttpRead::Pending));
         let second = state.current();
         assert!(!second.closed);
         assert_ne!(second.number, first.number);
-        assert!(!state.confirm_http(closed));
-        assert!(state.confirm_http(second));
+        assert!(!state.confirm_http(closed, ReadyHttpRead::Pending));
+        assert!(state.confirm_http(second, ReadyHttpRead::Pending));
         assert!(state.current() == second);
     }
 
