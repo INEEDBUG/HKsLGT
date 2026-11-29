@@ -26,6 +26,8 @@ pub(crate) struct AuxSelectionObservation<'a> {
     pub(crate) current_champion: Option<u32>,
     pub(crate) player: Option<&'a str>,
     pub(crate) previous_game_mode: Option<AramMode>,
+    pub(crate) accepted_ready_mode: Option<AramMode>,
+    pub(crate) ready_verified: bool,
     pub(crate) retired_game_id: Option<u64>,
     pub(crate) presentation_only: bool,
 }
@@ -96,6 +98,8 @@ pub(crate) struct AuxView {
     pub(crate) penalty_seconds: Option<f64>,
     pub(crate) penalty_total_seconds: Option<f64>,
     pub(crate) ready_response: Option<&'static str>,
+    #[serde(skip)]
+    ready_verified: bool,
     pub(crate) champion_id: Option<u32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     team: Vec<AuxTeamMember>,
@@ -121,9 +125,10 @@ pub(crate) struct AuxView {
 /// Queue evidence from a confirmed room transition or draft. Heroes and
 /// actions always come from the current ChampSelect sample.
 pub(crate) struct ConfirmedDraftMode {
-    game_id: u64,
+    game_id: Option<u64>,
     player: String,
     pub(crate) mode: AramMode,
+    pub(crate) from_accepted_ready: bool,
 }
 
 impl ConfirmedDraftMode {
@@ -133,7 +138,7 @@ impl ConfirmedDraftMode {
         game_id: Option<u64>,
     ) -> bool {
         known_puuid(player).is_none_or(|player| player == self.player)
-            && game_id.filter(|&id| id > 0).is_none_or(|id| id == self.game_id)
+            && compatible_ids(game_id.filter(|&id| id > 0), self.game_id)
     }
 
     pub(crate) fn agrees_with_observation(
@@ -163,9 +168,13 @@ impl ConfirmedDraftMode {
         player: Option<&str>,
         select: &Value,
     ) -> Option<AramMode> {
-        (positive_id(&select["gameId"]) == Some(self.game_id)
+        (self.game_id.is_some() && positive_id(&select["gameId"]) == self.game_id
             && player == Some(self.player.as_str()))
             .then_some(self.mode)
+    }
+
+    pub(crate) fn mode_for_opening(&self, player: Option<&str>) -> Option<AramMode> {
+        (self.from_accepted_ready && player == Some(self.player.as_str())).then_some(self.mode)
     }
 }
 
@@ -229,10 +238,27 @@ impl AuxActivity {
                 && draft_player(draft, signed_in).and_then(|row| row["puuid"].as_str()) == signed_in
                 && (observed.current_champion.is_none() || same_pick())
         });
+        let opening_cards = signed_in.zip(select.and_then(opening_card_slot))
+            .is_some_and(|(player, slot)| {
+                let owner = known_puuid(slot["puuid"].as_str());
+                // A direct session can omit the PUUID of its unique local cell.
+                owner.map_or(!observed.presentation_only && observed.accepted_ready_mode.is_some(),
+                    |owner| owner == player)
+            });
+        // Initial KIWI cards can arrive before either endpoint assigns a game ID.
+        // A lagging ReadyCheck can still identify the queue for the read-only view.
+        let waiting_for_first_cards = select.is_none()
+            && signed_in.is_some() && observed.accepted_ready_mode.is_some();
+        let opening = direct_selection && (opening_cards || waiting_for_first_cards);
+        let opening_ready_handoff = opening && flow.is_some_and(|flow| {
+            let ready_game = game_id(flow);
+            flow.phase == "ReadyCheck" && compatible_ids(ready_game, select_game)
+                && ready_game.is_none_or(|id| Some(id) != observed.retired_game_id)
+        });
         let flow_refers_to_retired = observed.retired_game_id.is_some_and(|retired| {
             flow.is_some_and(|flow| flow_refers_to_retired_game(flow, retired))
         });
-        let replaced_retired_flow = retired_flow_can_be_ignored(
+        let replaced_retired_flow = !opening_ready_handoff && retired_flow_can_be_ignored(
             phase,
             flow,
             select,
@@ -243,7 +269,7 @@ impl AuxActivity {
         let replaced_identified_game = replaced_retired_flow && flow.and_then(game_id).is_some();
         let flow = if replaced_retired_flow { None } else { flow };
         // These three LCU endpoints advance independently after a ready check.
-        // Only promote a late phase using this sample's active timer and matching game.
+        // Promote using corroborated current draft evidence from this client.
         let promoted = matches!(phase, "" | "Matchmaking" | "ReadyCheck")
             && select.is_some_and(live_draft)
             && flow.is_some_and(|flow| {
@@ -253,8 +279,11 @@ impl AuxActivity {
                     && flow.queue_id() == draft_queue;
                 let confirms_live_pick = same_pick()
                     && (phase.is_empty() || (signed_in.is_some() && same_aram_queue));
+                let confirms_opening = opening_cards
+                    && flow.queue_id().and_then(AramMode::from_queue_id).is_some()
+                    && compatible_ids(flow.queue_id(), draft_queue);
                 compatible_ids(select_game, flow_game)
-                    && ((flow.phase == "ChampSelect" && (same_game || confirms_live_pick))
+                    && ((flow.phase == "ChampSelect" && (same_game || confirms_live_pick || confirms_opening))
                         || (flow.phase == "ReadyCheck" && same_game))
             });
         if promoted && config.is_some_and(|config| {
@@ -277,12 +306,13 @@ impl AuxActivity {
         let in_selection = phase == AuxPhase::ChampSelect;
         if in_selection
             && (select_game.is_some_and(|id| Some(id) == observed.retired_game_id)
-                || (flow_refers_to_retired && !replaced_retired_flow))
+                || (flow_refers_to_retired && !replaced_retired_flow && !opening_ready_handoff))
         {
             return Self::Unconfirmed;
         }
         let config = config.filter(|_| !in_selection);
         let flow = match mismatched_phase {
+            Some(old) if opening_ready_handoff => Some(old),
             Some(old)
                 if in_selection
                     && matches!(old.phase.as_str(), "None" | "Lobby" | "Matchmaking" | "ReadyCheck") =>
@@ -373,9 +403,12 @@ impl AuxActivity {
             direct_selection && signed_in.is_some() && select_game.is_some() && queue.is_none()
                 && select.is_some_and(live_draft)
         });
+        let fallback_mode = same_game_mode.or(
+            observed.accepted_ready_mode.filter(|_| opening && queue.is_none())
+        );
         let game_mode = match identity {
             QueueIdentity::Aram(mode) => Some(mode),
-            QueueIdentity::Unknown if same_game_mode.is_some() => same_game_mode,
+            QueueIdentity::Unknown if fallback_mode.is_some() => fallback_mode,
             _ if owns_live_bench && queue.is_none() => None,
             QueueIdentity::Other => return Self::Inactive,
             QueueIdentity::Unknown => return Self::Unconfirmed,
@@ -400,6 +433,7 @@ impl AuxActivity {
             penalty_seconds: None,
             penalty_total_seconds: None,
             ready_response: None,
+            ready_verified: observed.ready_verified,
             champion_id: None,
             team: Vec::new(),
             bench: Vec::new(),
@@ -424,7 +458,8 @@ impl AuxActivity {
             if !compatible_ids(flow_game, select_game) {
                 return Self::Unconfirmed;
             }
-            view.game_id = select_game.or(flow_game);
+            // ReadyCheck lends its queue to the opening, without assigning a draft ID.
+            view.game_id = if opening_ready_handoff { select_game } else { select_game.or(flow_game) };
             view.selection_player = signed_in.map(str::to_owned);
             let select = select.unwrap_or(&Value::Null);
             let cell = select["localPlayerCellId"]
@@ -442,7 +477,12 @@ impl AuxActivity {
             view.local_player_cell_id = roster_cell;
             let roster_pick = player.and_then(|player| champion_id(&player["championId"]));
             let current_pick = observed.current_champion.and_then(normalize_champion);
-            view.champion_id = current_pick.or(roster_pick);
+            // Opening cards and an absent roster cannot inherit an earlier champion.
+            view.champion_id = if opening_cards || waiting_for_first_cards {
+                roster_pick
+            } else {
+                current_pick.or(roster_pick)
+            };
             view.timer_phase = select["timer"]["phase"]
                 .as_str()
                 .filter(|phase| matches!(*phase, "PLANNING" | "BAN_PICK" | "FINALIZATION" | "GAME_STARTING"))
@@ -578,10 +618,18 @@ impl AuxView {
         if !matches!(self.phase, AuxPhase::ReadyCheck | AuxPhase::ChampSelect) {
             return None;
         }
+        let mode = self.game_mode?;
+        let from_accepted_ready = self.phase == AuxPhase::ReadyCheck
+            && self.ready_verified && self.ready_response == Some("Accepted")
+            && self.queue_id.and_then(AramMode::from_queue_id) == Some(mode);
+        if self.game_id.is_none() && !from_accepted_ready {
+            return None;
+        }
         Some(ConfirmedDraftMode {
-            game_id: self.game_id?,
+            game_id: self.game_id,
             player: self.selection_player.clone()?,
-            mode: self.game_mode?,
+            mode,
+            from_accepted_ready,
         })
     }
 
@@ -719,21 +767,8 @@ fn retired_flow_can_be_ignored(
         return false;
     }
     if own_champion.is_none() {
-        // KIWI can start with a live choice of cards and no assigned champion.
-        // The numbered draft can be shown, but a missing pick cannot confirm writes.
-        let Some(cell) = select["localPlayerCellId"].as_i64().filter(|&cell| cell >= 0) else {
-            return false;
-        };
-        let unpicked = own_player["championId"].is_null() || own_player["championId"] == 0;
-        let timer = &select["timer"];
-        if !unpicked
-            || own_player["cellId"] != cell
-            || select["myTeam"].as_array().into_iter().flatten()
-                .filter(|row| row["cellId"] == cell).take(2).count() != 1
-            || !matches!(timer["phase"].as_str(), Some("PLANNING" | "BAN_PICK"))
-            || timer["isInfinite"] == true
-            || !timer["adjustedTimeLeftInPhase"].as_u64().is_some_and(|ms| ms > 0)
-        {
+        // A numbered draft may start with an unpicked local slot.
+        if unpicked_draft_slot(select).is_none() {
             return false;
         }
     }
@@ -786,6 +821,47 @@ fn live_draft(select: &Value) -> bool {
     matches!(timer["phase"].as_str(), Some("PLANNING" | "BAN_PICK" | "FINALIZATION" | "GAME_STARTING"))
         && timer["adjustedTimeLeftInPhase"].as_u64().is_some_and(|ms| ms < 86_400_000)
         && select["myTeam"].as_array().is_some_and(|team| !team.is_empty())
+}
+
+/// Opening events need their own player and compatible evidence from the current read.
+pub(crate) fn opening_event_is_current(
+    select: &Value,
+    player: Option<&str>,
+    flow: Option<&GameflowSession>,
+) -> Option<bool> {
+    let slot = opening_card_slot(select)?;
+    let owner = known_puuid(slot["puuid"].as_str());
+    Some(owner.is_some() && owner == player && flow.is_none_or(|flow| {
+        matches!(flow.phase.as_str(), "" | "Matchmaking" | "ReadyCheck" | "ChampSelect")
+            && compatible_ids(game_id(flow), positive_id(&select["gameId"]))
+            && compatible_ids(flow.queue_id(), positive_id(&select["queueId"]))
+            && QueueIdentity::from_lcu(flow.queue_id(), flow.aux_game_mode()) != QueueIdentity::Other
+            && flow.game_data.as_ref().is_none_or(|data| data.is_custom_game != Some(true))
+    }))
+}
+
+fn opening_card_slot(select: &Value) -> Option<&Value> {
+    if select["allowSubsetChampionPicks"] != true
+        || select["isCustomGame"] == true || select["isSpectating"] == true
+    {
+        return None;
+    }
+    unpicked_draft_slot(select)
+}
+
+fn unpicked_draft_slot(select: &Value) -> Option<&Value> {
+    let timer = &select["timer"];
+    if !matches!(timer["phase"].as_str(), Some("PLANNING" | "BAN_PICK"))
+        || timer["isInfinite"] == true
+        || !timer["adjustedTimeLeftInPhase"].as_u64().is_some_and(|ms| (1..86_400_000).contains(&ms))
+    {
+        return None;
+    }
+    let cell = select["localPlayerCellId"].as_i64().filter(|&cell| cell >= 0)?;
+    let mut local = select["myTeam"].as_array()?.iter().filter(|row| row["cellId"] == cell);
+    let row = local.next()?;
+    (local.next().is_none() && (row["championId"].is_null() || row["championId"] == 0))
+        .then_some(row)
 }
 
 fn draft_player<'a>(select: &'a Value, signed_in: Option<&str>) -> Option<&'a Value> {
@@ -1497,6 +1573,61 @@ mod tests {
         let mut another_player = selection.clone();
         another_player["myTeam"][1]["puuid"] = json!("other");
         assert!(observe(&another_player, None).view().is_none());
+    }
+
+    #[test]
+    fn only_a_verified_ready_answer_recovers_unnumbered_first_cards_with_no_queue() {
+        let ready: GameflowSession = serde_json::from_value(json!({
+            "phase": "ReadyCheck", "gameData": {"gameId": 0, "queue": {"id": 2400}}
+        })).unwrap();
+        let search = json!({"queueId": 2400, "readyCheck": {"playerResponse": "Accepted"}});
+        let confirmation = |ready_verified| AuxActivity::project_observed(
+            "ReadyCheck", Some(&ready), None, Some(&search),
+            AuxSelectionObservation { player: Some("owner"), ready_verified, ..Default::default() },
+        ).view().unwrap().confirmed_mode();
+        assert!(confirmation(false).is_none());
+        let mode = confirmation(true).unwrap();
+        assert_eq!(mode.mode_for_opening(Some("other")), None);
+
+        let draft = json!({
+            "gameId": 0, "queueId": 0, "localPlayerCellId": 0, "allowSubsetChampionPicks": true,
+            "myTeam": [{"cellId": 0, "puuid": "owner", "championId": 0}],
+            "timer": {"phase": "BAN_PICK", "adjustedTimeLeftInPhase": 9000}
+        });
+        let sample = |draft: &Value, flow: Option<&GameflowSession>, player| {
+            let ready_mode = mode.agrees_with_observation(player, flow, Some(draft))
+                .then(|| mode.mode_for_opening(player)).flatten();
+            AuxActivity::project_observed("ChampSelect", flow, None, None,
+                AuxSelectionObservation {
+                    session: Some(draft),
+                    player,
+                    accepted_ready_mode: ready_mode,
+                    retired_game_id: Some(123),
+                    current_champion: Some(103),
+                    ..Default::default()
+                })
+        };
+        let activity = sample(&draft, None, Some("owner"));
+        let opening = activity.view().unwrap();
+        assert!(opening.champion_id.is_none() && !opening.selection_actionable);
+        assert_eq!(opening.game_mode, Some(AramMode::Kiwi));
+        assert!(opening.confirmed_mode().is_none());
+        assert!(sample(&draft, None, Some("other")).view().is_none());
+        for (field, value) in [
+            ("gameId", json!(123)),
+            ("queueId", json!(420)),
+            ("isSpectating", json!(true)),
+            ("isCustomGame", json!(true)),
+            ("myTeam", json!([
+                {"cellId":0, "puuid":"owner", "championId":0},
+                {"cellId":0, "puuid":"owner", "championId":0}
+            ])),
+            ("timer", json!({"phase":"BAN_PICK", "adjustedTimeLeftInPhase":0})),
+        ] {
+            let mut conflict = draft.clone();
+            conflict[field] = value;
+            assert!(sample(&conflict, None, Some("owner")).view().is_none(), "{field}");
+        }
     }
 
     #[test]

@@ -608,6 +608,8 @@ impl RuntimeState {
                             .or_else(|| active.session["gameData"]["gameId"].as_u64()),
                     )
                     && view.is_none_or(|view| view.game_mode == Some(mode.mode))
+                    && (!mode.from_accepted_ready || active.phase == "ChampSelect"
+                        || view.is_some_and(|view| view.phase == AuxPhase::ChampSelect))
             })
         });
         if self.aram_paused && self.snapshot.left_draft(&snapshot) {
@@ -1860,12 +1862,22 @@ impl ClientRuntime {
         };
         let direct = aux_sample_read(direct, flow_is_draft || event_phase)?;
         let direct_phase = direct.as_deref().filter(|phase| !phase.is_empty());
-        let phase_from_event = event_phase && (direct_phase.is_none()
-            || (matches!(direct_phase, Some("ReadyCheck" | "Matchmaking")) && flow.is_none()
-                && event_draft.is_some_and(|draft| {
+        let early_player = match &summoner {
+            Ok(Ok(Some(player))) => Some(player.puuid.as_str()),
+            _ => None,
+        };
+        let opening_event = event_draft.as_deref()
+            .and_then(|draft| aux_activity::opening_event_is_current(draft, early_player, flow));
+        let phase_from_event = event_phase && match (direct_phase, opening_event) {
+            (None | Some("ReadyCheck" | "Matchmaking"), Some(is_current)) => is_current,
+            (None, None) => true,
+            (Some("ReadyCheck" | "Matchmaking"), None) => flow.is_none()
+                && event_draft.as_deref().is_some_and(|draft| {
                     draft["gameId"].as_u64().is_some_and(|id| id > 0)
                         && draft["queueId"].as_u64().and_then(AramMode::from_queue_id).is_some()
-                })));
+                }),
+            _ => false,
+        };
         let raw_phase = if phase_from_event { "ChampSelect" } else { direct_phase.unwrap_or("") };
         let phase = match raw_phase {
             phase if !phase.is_empty() => phase,
@@ -1880,6 +1892,7 @@ impl ClientRuntime {
             Err(_) => summoner_read.await,
         };
         let summoner = aux_sample_read(summoner, read_aux_draft)?;
+        let player = summoner.as_ref().map(|player| player.puuid.as_str());
         let session = flow_snapshot
             .as_ref()
             .filter(|session| session.phase == raw_phase);
@@ -1915,7 +1928,9 @@ impl ClientRuntime {
             if live.is_some() || !read_aux_draft || raw_phase != "ChampSelect" {
                 return Ok((live, false));
             }
-            let cached = self.draft_event(client.instance).1;
+            let cached = self.draft_event(client.instance).1.filter(|draft| {
+                aux_activity::opening_event_is_current(draft, player, flow).unwrap_or(true)
+            });
             Ok((cached.as_deref().cloned(), cached.is_some()))
         };
         let own_champion = async {
@@ -1933,8 +1948,7 @@ impl ClientRuntime {
         let (selection, selection_from_event) = selection?;
         let presentation_only = selection_from_event || phase_from_event;
         let live_selection = selection.as_ref().filter(|_| !presentation_only);
-        let player = summoner.as_ref().map(|player| player.puuid.as_str());
-        let (previous_game_mode, draft_mode_conflicted, retired_game_id) = if demand.aux {
+        let (previous_game_mode, accepted_ready_mode, draft_mode_conflicted, retired_game_id) = if demand.aux {
             let mut state = self.state.lock().ok().filter(|state| state.generation == generation);
             if let Some(state) = state.as_deref_mut() {
                 state.draft_retirement.retain_owner(client.instance, player);
@@ -1945,21 +1959,17 @@ impl ClientRuntime {
                 state.confirmed_draft_mode.as_ref()
                     .filter(|(instance, _)| *instance == client.instance)
             });
-            previous.map_or((None, false, retired_game_id), |(_, mode)| {
+            previous.map_or((None, None, false, retired_game_id), |(_, mode)| {
                 if !mode.agrees_with_observation(player, flow, selection.as_ref()) {
-                    return (None, true, retired_game_id);
+                    return (None, None, true, retired_game_id);
                 }
-                let mode = if read_aux_draft && raw_phase == "ChampSelect" {
-                    selection.as_ref()
-                        .filter(|draft| draft["queueId"].as_u64().unwrap_or(0) == 0)
-                        .and_then(|draft| mode.mode_for_same_game(player, draft))
-                } else {
-                    None
-                };
-                (mode, false, retired_game_id)
+                let previous_game_mode = selection.as_ref()
+                    .filter(|draft| draft["queueId"].as_u64().unwrap_or(0) == 0)
+                    .and_then(|draft| mode.mode_for_same_game(player, draft));
+                (previous_game_mode, mode.mode_for_opening(player), false, retired_game_id)
             })
         } else {
-            (None, false, None)
+            (None, None, false, None)
         };
         let companions = demand.targets(
             client.instance,
@@ -1969,7 +1979,9 @@ impl ClientRuntime {
             previous_chart,
         );
         let extras = if demand.aux && raw_phase == "ChampSelect" {
-            if let Some(select) = live_selection {
+            if let Some(select) = selection.as_ref().filter(|select| {
+                !presentation_only || aux_activity::opening_event_is_current(select, player, flow) == Some(true)
+            }) {
                 self.transport
                     .read_aux_selection_extras(&target, select)
                     .await
@@ -1991,6 +2003,8 @@ impl ClientRuntime {
                 current_champion,
                 player,
                 previous_game_mode,
+                accepted_ready_mode,
+                ready_verified: reads.ready_verified,
                 retired_game_id,
                 presentation_only,
             },

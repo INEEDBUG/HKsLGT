@@ -48,6 +48,8 @@ pub(super) struct SelectionFixture {
 
 struct Scene {
     http_phase: &'static str,
+    flow_phase: &'static str,
+    phase_missing: bool,
     flow_missing: bool,
     game_id: u64,
     queue_id: u32,
@@ -78,6 +80,8 @@ impl SelectionFixture {
         let port = listener.local_addr().unwrap().port();
         let scene = Arc::new(Mutex::new(Scene {
             http_phase: "ChampSelect",
+            flow_phase: "ChampSelect",
+            phase_missing: false,
             flow_missing: false,
             game_id: 7100,
             queue_id: 450,
@@ -382,6 +386,7 @@ pub(super) async fn check(app: &AppHandle) {
     fixture.scene.lock().unwrap().selection_override = None;
 
     check_missing_http_session(app, &fixture, &aux).await;
+    check_opening_event(app, &fixture, &aux).await;
 
     // A disabled companion is not an active selection demand, so its bench events do not
     // wake the normal sampling loop; its bounded polling fallback remains available.
@@ -554,6 +559,112 @@ async fn check_missing_http_session(
     );
     assert_eq!(fixture.scene.lock().unwrap().posts, [SWAP_AHRI]);
     println!("HKSLGT_SELECTION_EVENT_HTTP_FALLBACK_PASS: missing/empty selection and a lagging phase preserve the event roster read-only; one recovered HTTPS swap; Delete clears the bench");
+}
+
+async fn check_opening_event(app: &AppHandle, fixture: &SelectionFixture, aux: &WebviewWindow) {
+    let runtime = app.state::<ClientRuntime>();
+    let before = {
+        let mut scene = fixture.scene.lock().unwrap();
+        scene.http_phase = "ReadyCheck";
+        scene.game_id = 0;
+        scene.queue_id = 2400;
+        scene.champion = 0;
+        scene.selection_override = Some((404, Value::Null));
+        scene.selection_reads
+    };
+    let phase_event = |phase| json!([8, "OnJsonApiEvent", {
+        "uri": "/lol-gameflow/v1/gameflow-phase", "eventType": "Update", "data": phase
+    }]).to_string();
+    fixture.emit(phase_event("ReadyCheck"));
+    fixture.emit(phase_event("ChampSelect"));
+    let mut opening = json!({
+        "gameId": 0, "queueId": 0, "localPlayerCellId": 1, "benchEnabled": true,
+        "allowSubsetChampionPicks": true, "isCustomGame": false, "isSpectating": false,
+        "timer": {"phase": "BAN_PICK", "adjustedTimeLeftInPhase": 9000},
+        "benchChampions": [],
+        "myTeam": [
+            {"cellId": 1, "puuid": PLAYER, "championId": 0, "spell1Id": 7, "spell2Id": 6},
+            {"cellId": 2, "championId": 55, "spell1Id": 4, "spell2Id": 32}
+        ]
+    });
+    let draft_event = |draft: &Value| json!([8, "OnJsonApiEvent", {
+        "uri": CHAMP_SELECT, "eventType": "Update", "data": draft
+    }]).to_string();
+    fixture.emit(draft_event(&opening));
+    assert!(fixture.wait_for_selection_reads(before + 1, Duration::from_secs(3)).await);
+    check_renderer(aux, r#"(() => {
+        const slots = [...document.querySelectorAll('.aux-activity[data-phase=ChampSelect] .bench [data-champion-id][aria-disabled=true] img')];
+        return slots.length === 2 && slots.every(img => img.naturalWidth === 3) &&
+            document.querySelector('.mini-team-member[data-local=true] .mini-team-champion-empty') !== null &&
+            document.querySelector('.mini-team-member[data-local=false] .mini-team-champion[data-champion-id="55"] img')?.naturalWidth === 3;
+    })()"#, "fresh authenticated first-card event fills the Mini despite the stale ReadyCheck and HTTP 404", || {}).await;
+    let (_, state) = app.state::<ClientRuntime>()
+        .fields(crate::lcu::aux_activity::NAMESPACE, "state").unwrap().unwrap();
+    assert_eq!(state["view"]["selectionActionable"], false);
+    assert_eq!(state["view"]["timerPhase"], "BAN_PICK");
+    assert_eq!(fixture.scene.lock().unwrap().posts, [SWAP_AHRI]);
+    println!("HKSLGT_FIRST_CARD_EVENT_PASS: two decoded cards from the unnumbered authenticated event and subset read");
+
+    {
+        let mut scene = fixture.scene.lock().unwrap();
+        scene.flow_phase = "ReadyCheck";
+        scene.game_id = 7900;
+    }
+    opening["myTeam"][0]["spell1Id"] = json!(4);
+    fixture.emit(draft_event(&opening));
+    check_renderer(aux, r#"
+        document.querySelector('.aux-activity[data-phase=ChampSelect] .mini-team-member[data-local=true] .mini-team-spell[data-spell-id="4"] img')?.naturalWidth === 3
+    "#, "a consistent ARAM ReadyCheck lends its queue while only the roster lacks a game ID", || {}).await;
+
+    // A missing direct phase may disconnect this manually selected fixture.
+    // Exercise the HTTP ChampSelect fallback while its event watch is still attached.
+    for (http_phase, phase_missing, stale_game) in [
+        ("ReadyCheck", false, 0), ("ChampSelect", false, 7901), ("ReadyCheck", true, 0)
+    ] {
+        let (before, selection_before) = {
+            let mut scene = fixture.scene.lock().unwrap();
+            scene.http_phase = http_phase;
+            scene.phase_missing = phase_missing;
+            scene.queue_id = 420;
+            (scene.flow_reads, scene.selection_reads)
+        };
+        opening["gameId"] = json!(stale_game);
+        opening["queueId"] = json!(2400);
+        fixture.emit(draft_event(&opening));
+        runtime.refresh_soon();
+        assert!(fixture.wait_for_flow_reads(before + 1, Duration::from_secs(3)).await,
+            "must sample current flow with direct {http_phase}, phase_missing={phase_missing}");
+        if http_phase == "ChampSelect" {
+            assert!(fixture.wait_for_selection_reads(selection_before + 1, Duration::from_secs(3)).await,
+                "direct ChampSelect must reach the HTTP 404 before consulting its event");
+        }
+        check_renderer(aux, r#"
+            document.body.innerText.includes('No active activities') &&
+            !document.querySelector('.aux-activity[data-phase=ChampSelect], .mini-team-member')
+        "#, "a stale KIWI card event cannot replace an explicit ranked ReadyCheck", || {}).await;
+        assert!(!matches!(runtime.aux_observation(),
+            crate::desktop::aux_window::AuxObservation::Active {
+                stage: crate::desktop::aux_window::AuxStage::Selection, ..
+            }
+        ));
+    }
+    assert_eq!(fixture.scene.lock().unwrap().posts, [SWAP_AHRI]);
+    println!("HKSLGT_FIRST_CARD_EVENT_CONFLICT_PASS: ranked ReadyCheck defeats stale cards on phase 404, ReadyCheck and ChampSelect");
+
+    {
+        let mut scene = fixture.scene.lock().unwrap();
+        scene.http_phase = "ChampSelect";
+        scene.flow_phase = "ChampSelect";
+        scene.phase_missing = false;
+        scene.queue_id = 2400;
+        scene.champion = 103;
+        scene.selection_override = None;
+    }
+    runtime.select(app, Some(fixture.client.instance)).expect("reconnect the synthetic LCU");
+    runtime.refresh_soon();
+    check_renderer(aux, r#"
+        document.querySelector('.aux-activity[data-phase=ChampSelect] .current-champion[data-champion-id="103"] img')?.naturalWidth === 3
+    "#, "the fixture returns to the valid ARAM draft before testing disabled demand", || {}).await;
 }
 
 async fn bench_visible(
@@ -807,6 +918,7 @@ fn serve_http<S: Read + Write>(
     } else {
         let mut scene = scene.lock().unwrap();
         let result = match (method, path) {
+            ("GET", "/lol-gameflow/v1/gameflow-phase") if scene.phase_missing => (404, Value::Null),
             ("GET", "/lol-gameflow/v1/gameflow-phase") => (200, json!(scene.http_phase)),
             ("GET", "/lol-gameflow/v1/session") if scene.flow_missing => (404, Value::Null),
             ("GET", "/lol-gameflow/v1/session") => {
@@ -819,7 +931,7 @@ fn serve_http<S: Read + Write>(
                 (
                     200,
                     json!({
-                        "phase":"ChampSelect",
+                        "phase":scene.flow_phase,
                         "gameData":{"gameId":scene.game_id,"isCustomGame":false,"queue":{"id":scene.queue_id,"name":mode,"gameMode":mode,"type":mode}},
                         "map":{"name":"Howling Abyss","gameMode":mode,"assets":{}}
                     }),
@@ -847,6 +959,9 @@ fn serve_http<S: Read + Write>(
                 } else {
                     (409, Value::Null)
                 }
+            }
+            ("GET", "/lol-lobby-team-builder/champ-select/v1/subset-champion-list") if scene.champion == 0 => {
+                (200, json!([22, 103]))
             }
             ("GET", "/lol-lobby-team-builder/champ-select/v1/subset-champion-list") => {
                 (200, json!([]))

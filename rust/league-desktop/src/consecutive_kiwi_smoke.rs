@@ -18,6 +18,7 @@ const SECOND_GAME: u64 = 8522;
 const UNRELATED_GAME: u64 = 8523;
 const KIWI_QUEUE: u32 = 2400;
 const BENCH_SWAP: &str = "/lol-champ-select/v1/session/bench/swap/";
+const FIRST_CARD_PICK: &str = "/lol-champ-select/v1/session/actions/17";
 
 pub(super) fn requested() -> bool {
     std::env::var_os("HKSLGT_CONSECUTIVE_KIWI_ONLY").is_some()
@@ -29,7 +30,20 @@ pub(super) struct RoomFixture {
 }
 
 impl RoomFixture {
-    pub(super) fn get(&mut self, path: &str, phase: &str, response: &str) -> Option<Value> {
+    pub(super) fn get(
+        &mut self,
+        path: &str,
+        phase: &str,
+        response: &str,
+        draft: Option<&DraftFixture>,
+    ) -> Option<Value> {
+        let first_card = draft
+            .and_then(|draft| draft.selection.as_ref())
+            .is_some_and(|select| {
+                select["gameId"] == 0
+                    && select["timer"]["phase"] == "BAN_PICK"
+                    && select["actions"][0][0]["id"] == 17
+            });
         Some(match path {
             "/lol-lobby/v2/lobby" => json!({
                 "partyId":"consecutive-fixture-party","gameConfig":{"queueId":KIWI_QUEUE,"gameMode":"KIWI","isCustom":false},
@@ -44,9 +58,53 @@ impl RoomFixture {
                     "readyCheck":{"state":"InProgress","playerResponse":response}
                 })
             }
+            "/lol-champ-select/v1/pickable-champion-ids"
+            | "/lol-lobby-team-builder/champ-select/v1/subset-champion-list"
+                if first_card =>
+            {
+                json!([22, 103])
+            }
             "/lol-champ-select/v1/pickable-champion-ids" => json!([22, 55, 103, 136]),
             _ => return None,
         })
+    }
+
+    pub(super) fn pick_first_card(
+        draft: &mut DraftFixture,
+        path: &str,
+        body: &[u8],
+    ) -> Option<u16> {
+        if path != FIRST_CARD_PICK {
+            return None;
+        }
+        let accepted = (|| {
+            let flow = draft.gameflow.as_ref()?;
+            let select = draft.selection.as_mut()?;
+            let payload: Value = serde_json::from_slice(body).ok()?;
+            if payload != json!({"championId":22,"type":"pick","completed":true})
+                || flow["phase"] != "ChampSelect"
+                || flow["gameData"]["queue"]["id"] != KIWI_QUEUE
+                || flow["gameData"]["gameId"] != 0
+                || select["gameId"] != 0
+                || select["queueId"] != KIWI_QUEUE
+                || select["timer"]["phase"] != "BAN_PICK"
+                || select["actions"][0][0]["id"] != 17
+                || select["actions"][0][0]["completed"] != false
+                || select["actions"][0][0]["actorCellId"] != select["localPlayerCellId"]
+                || select["myTeam"][0]["puuid"] != PLAYER
+                || draft.current_champion != Some(0)
+            {
+                return None;
+            }
+            select["myTeam"][0]["championId"] = json!(22);
+            select["actions"][0][0]["championId"] = json!(22);
+            select["actions"][0][0]["completed"] = json!(true);
+            select["timer"]["phase"] = json!("FINALIZATION");
+            select["benchChampions"] = json!([{"championId":103}]);
+            draft.current_champion = Some(22);
+            Some(())
+        })();
+        Some(if accepted.is_some() { 204 } else { 409 })
     }
 
     pub(super) fn swap_bench(draft: &mut DraftFixture, path: &str) -> Option<u16> {
@@ -304,15 +362,27 @@ async fn assert_forged_swap_blocked(
     champion: u32,
     label: &str,
 ) {
+    assert_selection_write_blocked(aux, server, "swapBenchChampion", json!([champion]), label)
+        .await;
+}
+
+async fn assert_selection_write_blocked(
+    aux: &WebviewWindow,
+    server: &MiniClient,
+    method: &str,
+    args: Value,
+    label: &str,
+) {
     let before = server.scene.lock().unwrap().writes.len();
     aux.eval(format!(
         r#"
         delete document.documentElement.dataset.rejectedBenchSwap;
         window.__TAURI__.core.invoke('league_call', {{
-            namespace: 'aux-activity-main', method: 'swapBenchChampion', args: [{champion}]
+            namespace: 'aux-activity-main', method: {method}, args: {args}
         }}).then(result => document.documentElement.dataset.rejectedBenchSwap =
             result.success === false ? 'blocked' : 'unexpected')
         "#,
+        method = json!(method)
     ))
     .unwrap();
     check_renderer(
@@ -327,6 +397,146 @@ async fn assert_forged_swap_blocked(
         before,
         "{label}: the rejected IPC call reached the League client's write endpoint"
     );
+}
+
+async fn first_card_art(aux: &WebviewWindow, actionable: bool) {
+    check_renderer(
+        aux,
+        &format!(
+            r#"(() => {{
+                const slots = [...document.querySelectorAll('.aux-activity[data-phase=ChampSelect] .bench [data-champion-id]')];
+                const own = document.querySelector('.mini-team-member[data-local=true][data-cell-id="0"]');
+                const ally = document.querySelector('.mini-team-member[data-local=false][data-cell-id="1"]');
+                const decoded = (row, selector) => row?.querySelector(selector)?.naturalWidth > 1;
+                return slots.length === 2 && [22,103].every(id => slots.some(slot =>
+                    Number(slot.dataset.championId) === id && decoded(slot, 'img') &&
+                    slot.getAttribute('aria-disabled') === '{disabled}')) &&
+                    !!own?.querySelector('.mini-team-champion-empty') &&
+                    decoded(own, '.mini-team-spell[data-spell-id="7"] img') &&
+                    decoded(own, '.mini-team-spell[data-spell-id="6"] img') &&
+                    decoded(ally, '.mini-team-champion[data-champion-id="55"] img') &&
+                    decoded(ally, '.mini-team-spell[data-spell-id="4"] img') &&
+                    decoded(ally, '.mini-team-spell[data-spell-id="32"] img');
+            }})()"#,
+            disabled = !actionable
+        ),
+        "both real initial cards and the own/teammate spells match the current first draft",
+        || {},
+    )
+    .await;
+}
+
+async fn check_first_card(app: &AppHandle, client: &Arc<LocalClient>, aux: &WebviewWindow) {
+    let runtime = app.state::<ClientRuntime>();
+    let server = app.state::<MiniClient>();
+    let hwnd = aux.hwnd().unwrap();
+    let ready_flow = kiwi_flow("ReadyCheck", 0);
+    let mut select = json!({
+        "gameId":0,"queueId":0,"isCustomGame":false,"isSpectating":false,
+        "localPlayerCellId":0,"benchEnabled":true,"allowSubsetChampionPicks":true,"benchChampions":[],
+        "timer":{"phase":"BAN_PICK","isInfinite":false,"adjustedTimeLeftInPhase":9000},
+        "actions":[[{"id":17,"type":"pick","actorCellId":0,"championId":0,"completed":false,"isInProgress":true}]],
+        "myTeam":[
+            {"cellId":0,"puuid":PLAYER,"championId":0,"spell1Id":7,"spell2Id":6},
+            {"cellId":1,"championId":55,"spell1Id":4,"spell2Id":32}
+        ]
+    });
+    let opening = |flow, selection| DraftFixture {
+        gameflow: Some(flow),
+        selection,
+        current_champion: Some(0),
+        ..Default::default()
+    };
+    sample(
+        app,
+        client,
+        "ChampSelect",
+        opening(ready_flow.clone(), Some(select.clone())),
+    )
+    .await;
+    let (_, state) = runtime
+        .fields(crate::lcu::aux_activity::NAMESPACE, "state")
+        .unwrap()
+        .unwrap();
+    if state["view"].is_null() {
+        check_renderer(
+            aux,
+            STOCK_IDLE_MINI,
+            "old Mini remained on the idle placeholder despite a live nine-second first draft",
+            || {},
+        )
+        .await;
+        panic!(
+            "HKSLGT_FIRST_CARD_IDLE_RED: zero draft IDs and own hero 0 hide the two first cards"
+        );
+    }
+    assert_eq!(state["view"]["timerPhase"], "BAN_PICK");
+    assert_eq!(state["view"]["selectionActionable"], false);
+    first_card_art(aux, false).await;
+    assert_selection_write_blocked(
+        aux,
+        &server,
+        "chooseChampion",
+        json!([22, true]),
+        "unnumbered first cards are read-only",
+    )
+    .await;
+
+    sample(app, client, "ChampSelect", opening(ready_flow, None)).await;
+    check_renderer(
+        aux,
+        r#"
+        !!document.querySelector('.aux-activity[data-phase=ChampSelect]') &&
+        !document.querySelector('.bench [data-champion-id], .mini-team-member, .current-champion img')
+        "#,
+        "a verified move into ChampSelect waits for the fresh roster in the original layout",
+        || {},
+    )
+    .await;
+    let (_, state) = runtime.fields(crate::lcu::aux_activity::NAMESPACE, "state")
+        .unwrap().unwrap();
+    assert_eq!(state["view"]["selectionActionable"], false);
+
+    select["queueId"] = json!(KIWI_QUEUE);
+    sample(
+        app,
+        client,
+        "ChampSelect",
+        opening(kiwi_flow("ChampSelect", 0), Some(select)),
+    )
+    .await;
+    first_card_art(aux, true).await;
+    let before = server.scene.lock().unwrap().writes.len();
+    click(aux, r#".bench [data-champion-id="22"]"#).await;
+    tokio::time::timeout(Duration::from_secs(4), async {
+        while server.scene.lock().unwrap().writes.len() == before {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("left-clicking a first card must reach the verified TLS client");
+    {
+        let scene = server.scene.lock().unwrap();
+        assert_eq!(
+            &scene.writes[before..],
+            &[("PATCH".to_owned(), FIRST_CARD_PICK.to_owned())]
+        );
+        let draft = scene.partial_kiwi.as_ref().unwrap();
+        let got = draft.selection.as_ref().unwrap();
+        assert_eq!(draft.current_champion, Some(22));
+        assert_eq!(got["actions"][0][0]["completed"], true);
+        assert_eq!(got["gameId"], 0);
+        assert_eq!(draft.gameflow.as_ref().unwrap()["gameData"]["gameId"], 0);
+    }
+    runtime.sample_fixture(app, client).await;
+    check_renderer(aux, r#"
+        document.querySelector('.current-champion[data-champion-id="22"] img')?.naturalWidth > 1 &&
+        document.querySelector('.mini-team-member[data-local=true] .mini-team-champion[data-champion-id="22"] img')?.naturalWidth > 1 &&
+        document.querySelector('.mini-team-member[data-local=true] .mini-team-spell[data-spell-id="7"] img')?.naturalWidth > 1 &&
+        document.querySelector('.mini-team-member[data-local=false] .mini-team-champion[data-champion-id="55"] img')?.naturalWidth > 1
+    "#, "first pick is decoded from client readback without a positive game ID", || {}).await;
+    assert_eq!(aux.hwnd().unwrap(), hwnd);
+    println!("HKSLGT_FIRST_CARD_PASS: two decoded read-only cards before queue confirmation; one real PATCH and own/ally readback with gameId 0");
 }
 
 async fn second_draft_portraits(
@@ -778,6 +988,7 @@ pub(super) async fn check(app: &AppHandle) {
     .await;
     room(app, &client, &aux, "Matchmaking").await;
     room(app, &client, &aux, "ReadyCheck").await;
+    check_first_card(app, &client, &aux).await;
     sample(
         app,
         &client,
@@ -892,8 +1103,13 @@ pub(super) async fn check(app: &AppHandle) {
         "the second roster can be visible before the first game's exit is confirmed",
     )
     .await;
-    assert_forged_swap_blocked(&aux, &server, 136, "the provisional second roster is read-only")
-        .await;
+    assert_forged_swap_blocked(
+        &aux,
+        &server,
+        136,
+        "the provisional second roster is read-only",
+    )
+    .await;
 
     sample(
         app,
@@ -935,12 +1151,14 @@ pub(super) async fn check(app: &AppHandle) {
     let (clock, before_polls) = queue_clock(app, &client, &aux).await;
     room(app, &client, &aux, "ReadyCheck").await;
 
-    let mut choosing = second_draft(kiwi_flow("ReadyCheck", SECOND_GAME), 0, 22);
+    let mut choosing = second_draft(json!({"phase":"ReadyCheck", "gameData":{"gameId":0}}), 0, 22);
     let draft = choosing.selection.as_mut().unwrap();
+    draft["gameId"] = json!(0);
+    draft["queueId"] = json!(0);
     draft["allowSubsetChampionPicks"] = json!(true);
     draft["timer"] = json!({"phase":"BAN_PICK","isInfinite":false,"adjustedTimeLeftInPhase":9000});
     draft["myTeam"] = json!([
-        {"cellId":0,"puuid":PLAYER,"championId":0,"spell1Id":7,"spell2Id":6},
+        {"cellId":0,"championId":0,"spell1Id":7,"spell2Id":6},
         {"cellId":1,"championId":55,"spell1Id":4,"spell2Id":32},
         {"cellId":2,"championId":103,"spell1Id":4,"spell2Id":7},
         {"cellId":3,"championId":136,"spell1Id":6,"spell2Id":32},
@@ -1218,6 +1436,7 @@ pub(super) async fn check(app: &AppHandle) {
         observed,
         [
             accept.clone(),
+            ("PATCH".to_owned(), FIRST_CARD_PICK.to_owned()),
             accept,
             ("POST".to_owned(), format!("{BENCH_SWAP}136")),
             ("POST".to_owned(), format!("{BENCH_SWAP}55")),

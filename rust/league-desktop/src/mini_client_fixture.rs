@@ -266,7 +266,7 @@ impl Scene {
             }
         }
         if let Some(room) = self.consecutive_room.as_mut() {
-            if let Some(response) = room.get(path, self.phase, self.response) {
+            if let Some(response) = room.get(path, self.phase, self.response, self.partial_kiwi.as_ref()) {
                 return Some(response);
             }
         }
@@ -352,11 +352,17 @@ impl Scene {
         if std::mem::take(&mut self.reject_next) {
             return 409;
         }
-        if self.consecutive_room.is_some() && self.phase == "ChampSelect" && method == "POST" {
-            if let Some(status) = self.partial_kiwi.as_mut().and_then(|draft| {
-                super::consecutive_kiwi_smoke::RoomFixture::swap_bench(draft, path)
-            }) {
-                return status;
+        if self.consecutive_room.is_some() && self.phase == "ChampSelect" {
+            use super::consecutive_kiwi_smoke::RoomFixture;
+            if let Some(draft) = self.partial_kiwi.as_mut() {
+                let status = match method {
+                    "PATCH" => RoomFixture::pick_first_card(draft, path, body),
+                    "POST" => RoomFixture::swap_bench(draft, path),
+                    _ => None,
+                };
+                if let Some(status) = status {
+                    return status;
+                }
             }
         }
         match (self.phase, method, path) {
