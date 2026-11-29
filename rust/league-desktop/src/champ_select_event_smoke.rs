@@ -353,6 +353,34 @@ pub(super) async fn check(app: &AppHandle) {
         "a burst of bench changes is coalesced into one fresh session read"
     );
 
+    let before_poll = fixture.selection_reads();
+    assert!(fixture.wait_for_selection_reads(before_poll + 1, Duration::from_secs(3)).await);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let (payload, reads_before_team) = {
+        let mut scene = fixture.scene.lock().unwrap();
+        let mut draft = session(&scene);
+        draft["myTeam"].as_array_mut().unwrap().push(json!({
+            "cellId":2,"championId":55,"spell1Id":4,"spell2Id":32
+        }));
+        scene.selection_override = Some((200, draft.clone()));
+        (draft, scene.selection_reads)
+    };
+    let event = fixture.emit(json!([8, "OnJsonApiEvent", {
+        "uri": CHAMP_SELECT, "eventType": "Update", "data": payload
+    }]).to_string());
+    assert!(
+        fixture.wait_for_selection_reads(reads_before_team + 1, FAST_REFRESH_LIMIT).await,
+        "a teammate update wakes the monitor before the regular poll"
+    );
+    let wake_time = event.elapsed();
+    check_renderer(&aux, r#"
+        document.querySelector('.mini-team-member[data-cell-id="2"] .mini-team-champion[data-champion-id="55"] img')?.naturalWidth > 1 &&
+        document.querySelector('.mini-team-member[data-cell-id="2"] .mini-team-spell[data-spell-id="4"] img')?.naturalWidth === 3 &&
+        document.querySelector('.mini-team-member[data-cell-id="2"] .mini-team-spell[data-spell-id="32"] img')?.naturalWidth === 3
+    "#, "a teammate-only event shows the selected champion and both spells", || {}).await;
+    println!("HKSLGT_SELECTION_TEAM_EVENT: fresh read after {wake_time:?}; hero and both spell icons decoded");
+    fixture.scene.lock().unwrap().selection_override = None;
+
     check_missing_http_session(app, &fixture, &aux).await;
 
     // A disabled companion is not an active selection demand, so its bench events do not
@@ -759,7 +787,7 @@ fn serve_http<S: Read + Write>(
             serde_json::to_vec(&json!({"error":"fixture auth required"}))?,
         )
     } else if method == "GET"
-        && matches!(
+        && (path.starts_with("/lol-game-data/assets/DATA/Spells/Icons2D/fixture-") || matches!(
             path,
             "/lol-game-data/assets/v1/champion-icons/22.png"
                 | "/lol-game-data/assets/v1/champion-icons/103.png"
@@ -769,7 +797,7 @@ fn serve_http<S: Read + Write>(
                 | "/lol-game-data/assets/v1/champion-icons/4.png"
                 | "/lol-game-data/assets/v1/champion-icons/12.png"
                 | "/lol-game-data/assets/v1/champion-icons/17.png"
-        )
+        ))
     {
         use base64::Engine as _;
         let png = base64::engine::general_purpose::STANDARD
@@ -830,8 +858,10 @@ fn serve_http<S: Read + Write>(
                     {"id":103,"name":"Synthetic Ahri","alias":"Ahri","squarePortraitPath":"/lol-game-data/assets/v1/champion-icons/103.png"}
                 ]),
             ),
+            ("GET", "/lol-game-data/assets/v1/summoner-spells.json") => (
+                200, super::mini_client_fixture::fixture_spells()
+            ),
             ("GET", "/lol-game-data/assets/v1/perks.json")
-            | ("GET", "/lol-game-data/assets/v1/summoner-spells.json")
             | ("GET", "/lol-game-data/assets/v1/items.json")
             | ("GET", "/lol-game-data/assets/v1/cherry-augments.json") => (200, json!([])),
             ("GET", "/lol-game-data/assets/v1/perkstyles.json") => {

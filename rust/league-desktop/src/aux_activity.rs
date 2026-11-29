@@ -50,6 +50,15 @@ pub(crate) struct LocalDraftAction {
     pub(crate) is_in_progress: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AuxTeamMember {
+    cell_id: i64,
+    is_local: bool,
+    champion_id: Option<u32>,
+    spells: [Option<u32>; 2],
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub(crate) enum AuxPhase {
     Lobby,
@@ -88,6 +97,8 @@ pub(crate) struct AuxView {
     pub(crate) penalty_total_seconds: Option<f64>,
     pub(crate) ready_response: Option<&'static str>,
     pub(crate) champion_id: Option<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    team: Vec<AuxTeamMember>,
     pub(crate) bench: Vec<u32>,
     pub(crate) bench_enabled: bool,
     pub(crate) timer_phase: Option<String>,
@@ -388,6 +399,7 @@ impl AuxActivity {
             penalty_total_seconds: None,
             ready_response: None,
             champion_id: None,
+            team: Vec::new(),
             bench: Vec::new(),
             bench_enabled: false,
             timer_phase: None,
@@ -465,8 +477,9 @@ impl AuxActivity {
                 .as_u64()
                 .filter(|&count| count <= 99)
                 .unwrap_or(0) as u32;
-            if let Some(cell) = roster_cell {
+            if let Some((player, cell)) = player.zip(roster_cell) {
                 view.local_actions = local_draft_actions(select, cell);
+                view.team = draft_team(select, player, cell);
             }
             if let Some(extras) = observed.extras {
                 view.pickable_champion_ids =
@@ -602,14 +615,17 @@ fn safe_label(value: &str) -> Option<String> {
     (value.len() <= 96 && !value.chars().any(char::is_control)).then(|| value.to_owned())
 }
 
-fn local_draft_actions(selection: &Value, cell: i64) -> Vec<LocalDraftAction> {
-    let Some(groups) = selection["actions"].as_array() else {
-        return Vec::new();
-    };
-    groups
-        .iter()
+fn draft_actions(selection: &Value) -> impl Iterator<Item = &Value> {
+    selection["actions"]
+        .as_array()
+        .into_iter()
+        .flatten()
         .filter_map(Value::as_array)
-        .flat_map(|group| group.iter())
+        .flatten()
+}
+
+fn local_draft_actions(selection: &Value, cell: i64) -> Vec<LocalDraftAction> {
+    draft_actions(selection)
         .filter(|action| action["actorCellId"].as_i64() == Some(cell))
         .filter_map(|action| {
             let id = action["id"].as_u64()?;
@@ -626,6 +642,40 @@ fn local_draft_actions(selection: &Value, cell: i64) -> Vec<LocalDraftAction> {
         })
         .take(32)
         .collect()
+}
+
+pub(crate) fn draft_team(selection: &Value, own: &Value, local_cell: i64) -> Vec<AuxTeamMember> {
+    let Some(team) = selection["myTeam"].as_array().filter(|team| team.len() <= 10) else {
+        return Vec::new();
+    };
+    let choosing_cells: Vec<_> = draft_actions(selection)
+        .filter(|action| action["type"] == "pick" && action["completed"] == false)
+        .filter_map(|action| action["actorCellId"].as_i64())
+        .collect();
+    let member = |row: &Value, cell_id, champion_id| AuxTeamMember {
+        cell_id,
+        is_local: cell_id == local_cell,
+        champion_id,
+        spells: ["spell1Id", "spell2Id"].map(|key| {
+            positive_id(&row[key]).and_then(|id| u32::try_from(id).ok())
+        }),
+    };
+    let mut members: Vec<_> = team
+        .iter()
+        .filter_map(|row| {
+            let cell = row["cellId"].as_i64().filter(|&id| id >= 0 && id != local_cell)?;
+            let champion = champion_id(&row["championId"])?;
+            (!choosing_cells.contains(&cell)).then(|| member(row, cell, Some(champion)))
+        })
+        .collect();
+    members.sort_by_key(|member| member.cell_id);
+    members.dedup_by_key(|member| member.cell_id);
+    members.truncate(4);
+    let local = member(own, local_cell, champion_id(&own["championId"]));
+    if !members.is_empty() || local.champion_id.is_some() || local.spells.iter().any(Option::is_some) {
+        members.insert(0, local);
+    }
+    members
 }
 
 fn retired_flow_can_be_ignored(
@@ -659,13 +709,30 @@ fn retired_flow_can_be_ignored(
     let Some(own_player) = draft_player(select, Some(player)) else {
         return false;
     };
-    let Some(own_champion) = champion_id(&own_player["championId"]) else {
-        return false;
-    };
+    let own_champion = champion_id(&own_player["championId"]);
     if own_player["puuid"].as_str() != Some(player)
-        || current_champion.and_then(normalize_champion).is_some_and(|current| current != own_champion)
+        || current_champion.and_then(normalize_champion).is_some_and(|current| Some(current) != own_champion)
     {
         return false;
+    }
+    if own_champion.is_none() {
+        // KIWI can start with a live choice of cards and no assigned champion.
+        // The numbered draft can be shown, but a missing pick cannot confirm writes.
+        let Some(cell) = select["localPlayerCellId"].as_i64().filter(|&cell| cell >= 0) else {
+            return false;
+        };
+        let unpicked = own_player["championId"].is_null() || own_player["championId"] == 0;
+        let timer = &select["timer"];
+        if !unpicked
+            || own_player["cellId"] != cell
+            || select["myTeam"].as_array().into_iter().flatten()
+                .filter(|row| row["cellId"] == cell).take(2).count() != 1
+            || !matches!(timer["phase"].as_str(), Some("PLANNING" | "BAN_PICK"))
+            || timer["isInfinite"] == true
+            || !timer["adjustedTimeLeftInPhase"].as_u64().is_some_and(|ms| ms > 0)
+        {
+            return false;
+        }
     }
 
     let old_id = flow.game_data.as_ref().and_then(|data| data.game_id);
@@ -1334,6 +1401,54 @@ mod tests {
                 ..Default::default()
             },
         ).view().is_none());
+    }
+
+    #[test]
+    fn a_second_draft_displays_the_team_before_the_local_player_picks() {
+        let retired_flow: GameflowSession = serde_json::from_value(json!({
+            "phase":"EndOfGame","gameData":{"gameId":8521,"queue":{"id":2400,"gameMode":"KIWI"}}
+        })).unwrap();
+        let selection = json!({
+            "gameId":8522,"queueId":2400,"localPlayerCellId":1,"allowSubsetChampionPicks":true,
+            "timer":{"phase":"BAN_PICK","adjustedTimeLeftInPhase":9000},
+            "myTeam":[
+                {"cellId":0,"championId":55,"spell1Id":4,"spell2Id":32},
+                {"cellId":1,"puuid":"owner","championId":0,"spell1Id":7,"spell2Id":6},
+                {"cellId":2,"championId":0,"championPickIntent":103,"spell1Id":4},
+                {"cellId":3,"championId":17,"spell1Id":14},
+                {"cellId":4,"championId":22,"spell1Id":0,"spell2Id":-1}
+            ],
+            "actions":[[{"id":3,"type":"pick","actorCellId":3,"completed":false,"isInProgress":true}]],
+            "theirTeam":[{"cellId":5,"championId":136,"spell1Id":4,"spell2Id":32}]
+        });
+        let observe = |selection: &Value, current_champion| AuxActivity::project_observed(
+            "ChampSelect", Some(&retired_flow), None, None,
+            AuxSelectionObservation {
+                session: Some(selection), player: Some("owner"), current_champion,
+                retired_game_id: Some(8521), ..Default::default()
+            },
+        );
+        let data = view(observe(&selection, None));
+        assert_eq!(data["phase"], "ChampSelect");
+        assert!(data["championId"].is_null());
+        assert_eq!(data["selectionActionable"], false);
+        assert_eq!(data["team"], json!([
+            {"cellId":1,"isLocal":true,"championId":null,"spells":[7,6]},
+            {"cellId":0,"isLocal":false,"championId":55,"spells":[4,32]},
+            {"cellId":4,"isLocal":false,"championId":22,"spells":[null,null]}
+        ]));
+
+        assert!(observe(&selection, Some(103)).view().is_none());
+        for (key, value) in [("gameId", json!(8521)), ("queueId", json!(420)), (
+            "timer", json!({"phase":"BAN_PICK","adjustedTimeLeftInPhase":0}),
+        )] {
+            let mut unconfirmed = selection.clone();
+            unconfirmed[key] = value;
+            assert!(observe(&unconfirmed, None).view().is_none(), "{key}");
+        }
+        let mut another_player = selection.clone();
+        another_player["myTeam"][1]["puuid"] = json!("other");
+        assert!(observe(&another_player, None).view().is_none());
     }
 
     #[test]

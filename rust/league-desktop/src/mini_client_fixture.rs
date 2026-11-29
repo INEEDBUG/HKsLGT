@@ -336,6 +336,7 @@ impl Scene {
                 json!([{"id":22,"alias":"Ashe","name":"Ashe"},{"id":103,"alias":"Ahri","name":"Ahri"},{"id":55,"alias":"Katarina","name":"Katarina"}])
             }
             "/lol-game-data/assets/v1/queues.json" => json!([{"id":450,"name":"ARAM"}]),
+            "/lol-game-data/assets/v1/summoner-spells.json" => fixture_spells(),
             _ => return None,
         })
     }
@@ -417,4 +418,13 @@ impl Scene {
         }
         204
     }
+}
+
+pub(super) fn fixture_spells() -> Value {
+    json!([
+        {"id":4,"name":"Flash","iconPath":"/lol-game-data/assets/DATA/Spells/Icons2D/fixture-flash.png","description":"Blink.","gameModes":["ARAM","KIWI"]},
+        {"id":6,"name":"Ghost","iconPath":"/lol-game-data/assets/DATA/Spells/Icons2D/fixture-ghost.png","description":"Move faster.","gameModes":["ARAM","KIWI"]},
+        {"id":7,"name":"Heal","iconPath":"/lol-game-data/assets/DATA/Spells/Icons2D/fixture-heal.png","description":"Restore health.","gameModes":["ARAM","KIWI"]},
+        {"id":32,"name":"Mark","iconPath":"/lol-game-data/assets/DATA/Spells/Icons2D/fixture-mark.png","description":"Mark a target.","gameModes":["ARAM","KIWI"]}
+    ])
 }

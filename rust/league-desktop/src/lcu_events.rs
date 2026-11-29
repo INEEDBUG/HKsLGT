@@ -1,6 +1,12 @@
 //! Authenticated, certificate-pinned LCU event notifications used to wake the normal monitor.
 
-use crate::{client_discovery::LocalClient, lcu::LcuTransport};
+use crate::{
+    client_discovery::LocalClient,
+    lcu::{
+        aux_activity::{draft_team, AuxTeamMember},
+        LcuTransport,
+    },
+};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use std::{
@@ -171,9 +177,9 @@ struct DraftSessionSignature {
     queue_id: Option<u64>,
     local_player_cell_id: i64,
     player: Option<String>,
-    champion_id: Option<u64>,
     champion_pick_intent: Option<u64>,
     timer_phase: String,
+    team: Vec<AuxTeamMember>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -576,9 +582,9 @@ fn draft_session_signature(
             queue_id: data.get("queueId").and_then(Value::as_u64),
             local_player_cell_id,
             player: own.get("puuid").and_then(Value::as_str).map(str::to_owned),
-            champion_id: own.get("championId").and_then(Value::as_u64),
             champion_pick_intent: own.get("championPickIntent").and_then(Value::as_u64),
             timer_phase: timer_phase.to_owned(),
+            team: draft_team(data, own, local_player_cell_id),
         },
         bench,
         Duration::from_millis(remaining_ms),
@@ -913,6 +919,37 @@ mod tests {
             assert!(wake.immediate);
             assert_eq!(state.draft_session().as_deref(), Some(&changed));
         }
+    }
+
+    #[test]
+    fn champion_select_events_wake_on_visible_team_changes() {
+        let mut draft = serde_json::json!({
+            "gameId":7100,"queueId":2400,"localPlayerCellId":0,
+            "timer":{"phase":"BAN_PICK","adjustedTimeLeftInPhase":20000},
+            "myTeam":[
+                {"cellId":0,"puuid":"synthetic-owner","championId":0,"spell1Id":4,"spell2Id":32},
+                {"cellId":1,"championId":0,"championPickIntent":22}
+            ]
+        });
+        let mut state = ReadyEventDeduper::default();
+        assert!(state.should_wake(&champ_select_event("Create", draft.clone())));
+
+        draft["myTeam"][1]["championPickIntent"] = serde_json::json!(103);
+        assert!(state.observe(&champ_select_event("Update", draft.clone())).is_none());
+
+        for (row, key, value) in [
+            (1, "championId", 103),
+            (1, "spell2Id", 7),
+            (0, "spell1Id", 14),
+        ] {
+            draft["myTeam"][row][key] = serde_json::json!(value);
+            let wake = state.observe(&champ_select_event("Update", draft.clone()))
+                .expect("a visible champion or spell change wakes the Mini");
+            assert!(wake.immediate && wake.selection);
+        }
+        draft["timer"]["adjustedTimeLeftInPhase"] = serde_json::json!(18000);
+        draft["myTeam"][1]["gameName"] = serde_json::json!("unused");
+        assert!(state.observe(&champ_select_event("Update", draft)).is_none());
     }
 
     #[test]

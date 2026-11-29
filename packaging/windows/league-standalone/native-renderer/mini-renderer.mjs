@@ -12,6 +12,55 @@ const miniPatches = {
     ['  <KeepAlive>', '  <div class="aux-activity h-full" :data-phase="view?.phase">\n    <KeepAlive>'],
     ['  </KeepAlive>', '    </KeepAlive>\n  </div>']
   ],
+  'views/ChampSelect.vue': [
+    ['    <BenchChampionsMini style="margin-bottom: 4px" />', `    <BenchChampionsMini style="margin-bottom: 4px" />
+    <section v-if="view?.team?.length" class="mini-team mb-2" aria-labelledby="mini-team-heading">
+      <h2 id="mini-team-heading" class="mb-1 text-xs font-medium">{{ chinese ? '我方阵容' : 'Team' }}</h2>
+      <ul class="grid grid-cols-5 gap-1">
+        <li
+          v-for="member in view.team"
+          :key="member.cellId"
+          class="mini-team-member flex min-w-0 flex-col items-center rounded-sm p-1"
+          :class="{ 'bg-blue-500/10': member.isLocal }"
+          :data-cell-id="member.cellId"
+          :data-local="member.isLocal"
+        >
+          <div class="flex flex-col items-center gap-0.5">
+            <ChampionIcon
+              v-if="member.championId"
+              class="mini-team-champion size-6 shrink-0 rounded-sm"
+              :champion-id="member.championId"
+              :data-champion-id="member.championId"
+              role="img"
+              :aria-label="resources.champions.name(member.championId)"
+            />
+            <span
+              v-else
+              class="mini-team-champion-empty size-6 shrink-0 rounded-sm bg-gray-500/20"
+              role="img"
+              :aria-label="chinese ? '尚未选择英雄' : 'No champion selected'"
+            />
+            <div class="flex h-3.5 items-center gap-0.5">
+              <template v-for="(spell, slot) in member.spells" :key="slot">
+                <span v-if="spell" class="mini-team-spell" :data-spell-id="spell" :title="resources.summonerSpells.name(spell)">
+                  <SummonerSpellDisplay :size="14" :spell-id="spell" :alt="resources.summonerSpells.name(spell)" disable-popover />
+                </span>
+              </template>
+            </div>
+          </div>
+          <span v-if="member.isLocal" class="text-[10px] leading-3">{{ chinese ? '自己' : 'You' }}</span>
+        </li>
+      </ul>
+    </section>`],
+    ["import { NScrollbar } from 'naive-ui'", `import { NScrollbar } from 'naive-ui'
+import ChampionIcon from '@renderer-shared/components/widgets/ChampionIcon.vue'
+import SummonerSpellDisplay from '@renderer-shared/components/widgets/SummonerSpellDisplay.vue'
+import { useGameResourceProvider } from '@renderer-shared/providers/game-resource'
+import { useNativeAuxActivity } from '${MINI_ACTIVITY_MODULE}'
+
+const { view, chinese } = useNativeAuxActivity()
+const resources = useGameResourceProvider()`]
+  ],
   'views/Lounge.vue': [
     [`      <LcuImage
         v-if="lcs.gameflow.session?.map?.assets?.['game-select-icon-hover']"

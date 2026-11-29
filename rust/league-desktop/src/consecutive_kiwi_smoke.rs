@@ -845,6 +845,44 @@ pub(super) async fn check(app: &AppHandle) {
     let (clock, before_polls) = queue_clock(app, &client, &aux).await;
     room(app, &client, &aux, "ReadyCheck").await;
 
+    let mut choosing = second_draft(kiwi_flow("EndOfGame", FIRST_GAME), 0, 22);
+    let draft = choosing.selection.as_mut().unwrap();
+    draft["allowSubsetChampionPicks"] = json!(true);
+    draft["timer"] = json!({"phase":"BAN_PICK","isInfinite":false,"adjustedTimeLeftInPhase":9000});
+    draft["myTeam"] = json!([
+        {"cellId":0,"puuid":PLAYER,"championId":0,"spell1Id":7,"spell2Id":6},
+        {"cellId":1,"championId":55,"spell1Id":4,"spell2Id":32},
+        {"cellId":2,"championId":103,"spell1Id":4,"spell2Id":7},
+        {"cellId":3,"championId":136,"spell1Id":6,"spell2Id":32},
+        {"cellId":4,"championId":17,"spell1Id":6,"spell2Id":7}
+    ]);
+    sample(app, &client, "ChampSelect", choosing).await;
+    let (_, opening) = runtime
+        .fields(crate::lcu::aux_activity::NAMESPACE, "state")
+        .unwrap()
+        .unwrap();
+    assert_eq!(opening["view"]["timerPhase"], "BAN_PICK");
+    assert_eq!(opening["view"]["selectionActionable"], false);
+    check_renderer(&aux, r#"(() => {
+        const team = document.querySelector('.aux-activity[data-phase=ChampSelect] .mini-team');
+        const rows = [...(team?.querySelectorAll('.mini-team-member') ?? [])];
+        if (rows.length !== 5 || rows[0].dataset.local !== 'true') return false;
+        const own = rows[0].querySelector('.mini-team-champion-empty');
+        const heal = rows[0].querySelector('.mini-team-spell[data-spell-id="7"] img');
+        const ghost = rows[0].querySelector('.mini-team-spell[data-spell-id="6"] img');
+        return !!own && heal?.getAttribute('src')?.includes('/Icons2D/fixture-heal.png') &&
+            ghost?.naturalWidth === 3 && heal.naturalWidth === 3 &&
+            heal.getBoundingClientRect().top >= own.getBoundingClientRect().bottom &&
+            rows.every(row => row.getBoundingClientRect().right <= document.documentElement.clientWidth &&
+                [...row.querySelectorAll('.mini-team-spell img')].filter(img => img.naturalWidth === 3).length === 2) &&
+            rows.slice(1).every(row => row.querySelector('.mini-team-champion img')?.naturalWidth > 1) &&
+            !document.querySelector('.aux-draft-confirming, .aux-draft-waiting, .aux-draft-timer') &&
+            document.querySelector('.bench [data-champion-id="22"]')?.getAttribute('aria-disabled') === 'true';
+    })()"#, "second-draft card stage shows five roster slots, decoded champions and spells in the original Mini", || {}).await;
+    assert_color_portrait(&aux, ".mini-team-champion[data-champion-id='55'] img").await;
+    assert_forged_swap_blocked(&aux, &server, 22, "the early team strip cannot authorize a bench swap").await;
+    println!("HKSLGT_CONSECUTIVE_KIWI_OPENING_TEAM: five slots fit the Mini; four ally portraits and ten spells decoded before self picked");
+
     let mut portraits = (55, 136);
     let stale = swap_in_second_draft(
         app,

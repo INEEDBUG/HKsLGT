@@ -217,6 +217,37 @@ test('the Mini adapter leaves the stock bench and champion-selection layout free
   assert.doesNotMatch(activity, /remainingSeconds|verifyingDraft/)
 })
 
+test('Mini shows the selected allies and local spells in a read-only team strip', () => {
+  const config = createNativeRendererConfig({}, stagedSource, outDir)
+  const filename = join(config.root, 'src-aux-window/views/ChampSelect.vue')
+  const original = `<template>
+  <NScrollbar class="box-border px-3 py-2">
+    <BenchChampionsMini style="margin-bottom: 4px" />
+    <ChampSelectActions style="margin-bottom: 4px" />
+    <AutomationPlan style="margin-bottom: 4px" />
+    <SkinSelectionMini style="margin-bottom: 4px" />
+    <ChampSelectOperations />
+  </NScrollbar>
+</template>
+<script setup lang="ts">
+import { NScrollbar } from 'naive-ui'
+</script>`
+  const native = config.plugins[0].transform(original, filename)?.code ?? original
+  const team = native.match(/<section\b[\s\S]*?<\/section>/)?.[0]
+  assert.ok(team, 'the actual ChampSelect transform must render the team section')
+  assert.match(team, /v-if="view\?\.team\?\.length"/)
+  assert.match(team, /v-for="member in view.team"/)
+  assert.match(team, /:data-local="member.isLocal"/)
+  assert.match(team, /<ChampionIcon[\s\S]*?:champion-id="member.championId"/)
+  assert.match(team, /v-else[^>]+class="mini-team-champion-empty/)
+  assert.match(team, /v-for="\(spell, slot\) in member.spells"/)
+  assert.match(team, /<SummonerSpellDisplay[\s\S]*?:spell-id="spell"[\s\S]*?:alt="resources.summonerSpells.name\(spell\)"/)
+  assert.doesNotMatch(team, /@click|@keydown|role="button"|type="button"|tabindex/)
+  for (const required of ['BenchChampionsMini','ChampSelectActions','AutomationPlan','SkinSelectionMini','ChampSelectOperations']) {
+    assert.ok(native.includes(original.match(new RegExp('<' + required + '[^>]*>'))[0]))
+  }
+})
+
 test('Mini actions wait for current activity, send scoped payloads once and surface rejections', async () => {
   const renderer = createNativeRendererConfig({}, stagedSource, outDir).plugins[0]
   const modulePath = renderer.resolveId(MINI_ACTIVITY_MODULE)

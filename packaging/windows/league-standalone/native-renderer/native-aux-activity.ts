@@ -31,6 +31,13 @@ interface LocalAction {
   isInProgress: boolean
 }
 
+interface MiniTeamMember {
+  cellId: number
+  isLocal: boolean
+  championId?: number | null
+  spells: [number | null, number | null]
+}
+
 interface AuxView {
   phase: 'Lobby' | 'Matchmaking' | 'ReadyCheck' | 'ChampSelect'
   gameMode: 'ARAM' | 'KIWI' | ''
@@ -43,6 +50,7 @@ interface AuxView {
   penaltyTotalSeconds?: number | null
   readyResponse: 'Accepted' | 'Declined' | null
   championId: number | null
+  team?: MiniTeamMember[]
   bench: number[]
   pickableChampionIds?: number[] | null
   subsetChampionIds?: number[]
