@@ -5,6 +5,7 @@ use super::{
 };
 use crate::lcu::post_game::PostGameBallot;
 use futures_util::future::join3;
+use maxgamestudio_league_core::aram_queue::QueueIdentity;
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -71,15 +72,6 @@ pub(super) struct PostGame {
     failures: u8,
 }
 
-fn aram_queue(mode: Option<&str>, queue: Option<i64>) -> Option<bool> {
-    match mode.filter(|s| !s.is_empty()) {
-        Some(mode) => Some(matches!(mode, "ARAM" | "KIWI")),
-        None => queue
-            .filter(|id| *id > 0)
-            .map(|id| matches!(id, 450 | 2400)),
-    }
-}
-
 // A disappearing session is common between the ballot and the scoreboard. Only
 // a ballot with this game's ID can stand in for a fresh, identified ARAM session.
 fn confirms_end_game(session: Option<&crate::lcu::GameflowSession>, turn: &Turn) -> Option<bool> {
@@ -89,17 +81,14 @@ fn confirms_end_game(session: Option<&crate::lcu::GameflowSession>, turn: &Turn)
         .as_ref()
         .and_then(|data| data.game_id)
         .filter(|id| *id > 0);
-    let aram = aram_queue(
-        session.aux_game_mode(),
-        session.queue().and_then(|q| q.id).map(i64::from),
-    );
+    let queue = QueueIdentity::from_lcu(session.queue_id(), session.aux_game_mode());
     if id.is_some_and(|id| id != turn.game.id)
-        || aram == Some(false)
+        || queue == QueueIdentity::Other
         || Stage::parse(&session.phase) != Some(turn.stage)
     {
         return Some(false);
     }
-    (id == Some(turn.game.id) && aram == Some(true)).then_some(true)
+    (id == Some(turn.game.id) && queue.aram_mode().is_some()).then_some(true)
 }
 
 impl PostGame {
@@ -128,13 +117,13 @@ impl PostGame {
             return;
         }
         let data = &client.session["gameData"];
-        let mode = aram_queue(
+        let queue = QueueIdentity::from_lcu(
+            data["queue"]["id"].as_u64(),
             data["queue"]["gameMode"].as_str(),
-            data["queue"]["id"].as_i64(),
         );
         let id = data["gameId"].as_u64().filter(|id| *id > 0);
         let player = client.summoner["puuid"].as_str().filter(|s| !s.is_empty());
-        if mode == Some(false)
+        if queue == QueueIdentity::Other
             || self.game.as_ref().is_some_and(|g| {
                 client.instance != g.instance
                     || id.is_some_and(|id| id != g.id)
@@ -143,7 +132,7 @@ impl PostGame {
         {
             *self = Self::default();
         }
-        if self.game.is_none() && mode == Some(true) {
+        if self.game.is_none() && queue.aram_mode().is_some() {
             if let (Some(player), Some(id)) = (player, id) {
                 self.game = Some(Game {
                     instance: client.instance,
@@ -576,12 +565,17 @@ mod tests {
             play_again: true,
             ..Default::default()
         };
-        let known = json!({"queue":{"id":2400,"gameMode":"KIWI"},"gameId":42});
+        let known = json!({"queue":{"id":2400,"gameMode":"CLASSIC"},"gameId":42});
         for unsafe_next in [
             sample("EndOfGame", json!({"gameId":43}), OWNER),
             sample(
                 "EndOfGame",
                 json!({"queue":{"gameMode":"CLASSIC"},"gameId":42}),
+                OWNER,
+            ),
+            sample(
+                "EndOfGame",
+                json!({"queue":{"id":420,"gameMode":"KIWI"},"gameId":42}),
                 OWNER,
             ),
             sample("EndOfGame", Value::Null, "new-player"),

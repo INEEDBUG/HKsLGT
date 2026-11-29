@@ -1,3 +1,4 @@
+use crate::aram_queue::AramMode;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 
@@ -163,7 +164,7 @@ pub enum AutoSelectPlan {
 pub fn plan_auto_select(input: &AutoSelectInput) -> AutoSelectPlan {
     use AutoSelectPlan::Idle;
 
-    if !matches!(input.game_mode.as_deref(), Some("ARAM" | "KIWI"))
+    if input.game_mode.as_deref().and_then(AramMode::from_label).is_none()
         || input.queue_type.as_deref().is_none_or(str::is_empty)
         || input.is_custom_game
         || input.is_spectating

@@ -1,6 +1,7 @@
 //! Projection of the verified same-shard LCU match history for the player search result.
 
 use super::{shard_from_platform, PlayerSearchShard, Puuid};
+use maxgamestudio_league_core::aram_queue::AramMode;
 use serde::{Deserialize, Serialize};
 use std::{cmp::Reverse, collections::HashSet};
 
@@ -27,24 +28,6 @@ pub(super) struct RecentMatch {
     kills: u32,
     deaths: u32,
     assists: u32,
-}
-
-#[derive(Serialize, Debug, PartialEq, Eq)]
-#[serde(rename_all = "UPPERCASE")]
-enum AramMode {
-    Aram,
-    Kiwi,
-}
-
-impl AramMode {
-    fn from_game_mode(value: &str) -> Option<Self> {
-        match value {
-            // The pinned Akari ARAM group classes by game mode across queue types.
-            "ARAM" => Some(Self::Aram),
-            "KIWI" => Some(Self::Kiwi),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -141,7 +124,7 @@ impl MatchHistoryResponse {
                 incomplete = true;
                 continue;
             };
-            let Some(mode) = AramMode::from_game_mode(&game.game_mode) else {
+            let Some(mode) = AramMode::from_label(&game.game_mode) else {
                 continue;
             };
             if let Some(row) = game.project(mode, target, shard) {

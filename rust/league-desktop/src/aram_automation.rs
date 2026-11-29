@@ -4,10 +4,14 @@ use crate::{
     client_discovery::ClientInstance,
     lcu::{GameflowSession, IncomingChampionTrade},
 };
-use maxgamestudio_league_core::auto_select::{
-    plan_auto_select, ActionKind, AutoSelectAction, AutoSelectInput, AutoSelectPlan,
-    ChampSelectPhase, ChampionAction, ChampionGridEntry, ChampionPreferences, PhaseTiming,
-    PickPreferences, SelectStrategy,
+use maxgamestudio_league_core::{
+    aram_queue::{AramMode, QueueIdentity},
+    auto_select::{
+        plan_auto_select, ActionKind, AutoSelectAction, AutoSelectInput, AutoSelectPlan,
+        ChampSelectPhase, ChampionAction, ChampionGridEntry, ChampionPreferences, PhaseTiming,
+        PickPreferences, SelectStrategy,
+    },
+    known_puuid,
 };
 use serde_json::{json, Value};
 use std::{
@@ -94,6 +98,7 @@ pub(crate) struct SelectionScope {
     client: ClientInstance,
     game: u64,
     cell: i64,
+    pub(crate) mode: AramMode,
 }
 
 impl SelectionScope {
@@ -105,7 +110,6 @@ impl SelectionScope {
         let game = flow.game_data.as_ref()?;
         let queue = game.queue.as_ref()?;
         if flow.phase != "ChampSelect"
-            || !matches!(queue.game_mode.as_deref(), Some("ARAM" | "KIWI"))
             || queue.queue_type.as_deref().is_none_or(str::is_empty)
             || game.is_custom_game != Some(false)
             || select["isCustomGame"] != false
@@ -113,12 +117,23 @@ impl SelectionScope {
         {
             return None;
         }
+        let mode = QueueIdentity::from_draft(
+            flow.queue_id(),
+            select["queueId"].as_u64(),
+            queue.game_mode.as_deref(),
+        )?.aram_mode()?;
         let game = game.game_id.filter(|&id| id != 0)?;
         let cell = select["localPlayerCellId"]
             .as_i64()
             .filter(|&cell| cell >= 0)?;
         (select["gameId"].as_u64() == Some(game) && local_player(select, cell).is_some())
-            .then_some(Self { client, game, cell })
+            .then_some(Self { client, game, cell, mode })
+    }
+
+    pub(crate) fn matches_player(self, select: &Value, owner: &str) -> bool {
+        local_player(select, self.cell).is_some_and(|row| {
+            known_puuid(row["puuid"].as_str()).is_none_or(|player| player == owner)
+        })
     }
 }
 
@@ -439,7 +454,7 @@ impl AramSchedule {
             })
         };
         let input = AutoSelectInput {
-            game_mode: queue.game_mode.clone(),
+            game_mode: Some(scope.mode.label().to_owned()),
             queue_type: queue.queue_type.clone(),
             phase,
             timing,
@@ -582,11 +597,12 @@ mod tests {
         let flow: GameflowSession = serde_json::from_value(json!({
             "phase": "ChampSelect",
             "gameData": {"gameId": 3807, "isCustomGame": false,
-                "queue": {"gameMode": "KIWI", "type": "ARAM_UNRANKED_5x5"}},
+                "queue": {"id": 2400, "gameMode": "CLASSIC", "type": "ARAM_UNRANKED_5x5"}},
         }))
         .unwrap();
         let mut selection = json!({
-            "gameId": 3807, "localPlayerCellId": 3, "isCustomGame": false, "isSpectating": false,
+            "gameId": 3807, "queueId": 2400, "localPlayerCellId": 3,
+            "isCustomGame": false, "isSpectating": false,
             "myTeam": [{"cellId": 3, "championId": 0}],
             "actions": [[{"id": 4, "actorCellId": 3, "championId": 0, "type": "pick",
                 "isInProgress": true, "completed": false}]],
@@ -596,7 +612,8 @@ mod tests {
             pid: 22,
             created_at: 556,
         };
-        let scope = SelectionScope::from_sample(client, &flow, &selection).unwrap();
+        let scope = SelectionScope::from_sample(client, &flow, &selection)
+            .expect("queue 2400 identifies the live draft despite the stale mode label");
         let available = SelectionLists {
             pickable: json!([57, 63]),
             grid: json!([
@@ -666,9 +683,23 @@ mod tests {
         selection["gameId"] = json!(3808);
         assert!(SelectionScope::from_sample(client, &flow, &selection).is_none());
         selection["gameId"] = json!(3807);
+        selection["queueId"] = json!(450);
+        assert!(SelectionScope::from_sample(client, &flow, &selection).is_none());
+        selection["queueId"] = json!(2400);
         let mut other = serde_json::to_value(flow).unwrap();
+        other["gameData"]["queue"]["id"] = json!(420);
+        other["gameData"]["queue"]["gameMode"] = json!("KIWI");
+        let ranked: GameflowSession = serde_json::from_value(other.clone()).unwrap();
+        assert!(SelectionScope::from_sample(client, &ranked, &selection).is_none());
+        other["gameData"]["queue"]["id"] = Value::Null;
         other["gameData"]["queue"]["gameMode"] = json!("CLASSIC");
         let other: GameflowSession = serde_json::from_value(other).unwrap();
+        assert_eq!(
+            SelectionScope::from_sample(client, &other, &selection).map(|scope| scope.mode),
+            Some(AramMode::Kiwi),
+            "a fresh numbered draft identifies the same game when gameflow lacks a number"
+        );
+        selection["queueId"] = Value::Null;
         assert!(SelectionScope::from_sample(client, &other, &selection).is_none());
     }
 

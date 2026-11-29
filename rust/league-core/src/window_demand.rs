@@ -1,3 +1,4 @@
+use crate::aram_queue::AramMode;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -42,7 +43,7 @@ pub fn companion_window_demand(
     match (kind, state.phase.as_deref()) {
         (Aux, Some("ChampSelect")) if state.spectating == Some(true) => Ignore,
         (_, Some("ChampSelect")) | (Aux, Some("Lobby" | "Matchmaking" | "ReadyCheck")) => {
-            if !matches!(state.game_mode.as_deref(), Some("ARAM" | "KIWI")) {
+            if state.game_mode.as_deref().and_then(AramMode::from_label).is_none() {
                 Ignore
             } else if state.ready {
                 Show

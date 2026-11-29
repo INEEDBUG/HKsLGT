@@ -22,7 +22,11 @@ use crate::{
     resg_window::{ResgAction, ResgWindow},
     room_flow::{self, RoomFlow, RoomOptions, RoomSample},
 };
-use futures_util::future::{join3, join4};
+use futures_util::future::{join, join3, join4};
+use maxgamestudio_league_core::{
+    aram_queue::{AramMode, QueueIdentity},
+    known_puuid,
+};
 pub(crate) use maxgamestudio_league_core::shell_preferences::LEAGUE_CLIENT as CLIENT;
 use serde_json::{json, Map, Value};
 use std::{
@@ -98,30 +102,22 @@ impl CompanionDemand {
         if phase == "ChampSelect" {
             return true;
         }
-        let relevant = match phase {
-            "" | "Matchmaking" | "ReadyCheck" => match game {
-                Some(game) if game.phase == "ChampSelect"
+        let game = match (phase, game) {
+            ("" | "Matchmaking" | "ReadyCheck", Some(game))
+                if game.phase == "ChampSelect"
                     || (matches!(phase, "" | "ReadyCheck") && game.phase == "ReadyCheck"
-                        && game.game_data.as_ref().and_then(|data| data.game_id).is_some_and(|id| id > 0)) => Some(game),
-                _ => return false,
-            },
+                        && game.game_data.as_ref().and_then(|data| data.game_id).is_some_and(|id| id > 0)) => game,
             _ => return false,
         };
-        relevant.is_none_or(|game| {
-            let queue = game.queue();
-            match queue.and_then(|q| q.id) {
-                Some(450 | 2400) => true,
-                Some(id) if id > 0 => false,
-                _ => game.aux_game_mode().is_none_or(|mode| matches!(mode, "ARAM" | "KIWI")),
-            }
-        })
+        QueueIdentity::from_lcu(game.queue_id(), game.aux_game_mode()) != QueueIdentity::Other
     }
 
     fn reads_selection(self, phase: &str, game: Option<&GameflowSession>, automate: bool) -> bool {
         self.reads_aux_selection(phase, game)
             || (phase == "ChampSelect"
                 && game.filter(|game| game.phase == phase).is_some_and(|game| {
-                    ((automate || self.opgg) && game.is_aram())
+                    (game.queue_id().is_none() && (automate || self.opgg || self.resg))
+                        || ((automate || self.opgg) && game.is_aram())
                         || (self.resg && game.is_hextech_aram())
                 }))
     }
@@ -153,11 +149,19 @@ impl CompanionDemand {
         let Some(game) = game else {
             return CompanionTargets::default();
         };
+        let puuid = known_puuid(puuid);
         let opgg = selection
-            .filter(|_| self.opgg && puuid.is_some())
-            .and_then(|select| OpggTarget::from_sample(instance, game, select));
+            .filter(|_| self.opgg)
+            .and_then(|select| {
+                let owner = puuid?;
+                OpggTarget::from_sample(instance, game, select)
+                    .filter(|target| target.scope.matches_player(select, owner))
+            });
         let mut resg = None;
-        if self.resg && game.is_hextech_aram() {
+        if self.resg
+            && (game.is_hextech_aram()
+                || (game.phase == "ChampSelect" && game.queue_id().is_none() && selection.is_some()))
+        {
             let game_id = game
                 .game_data
                 .as_ref()
@@ -301,6 +305,12 @@ pub(crate) fn client_from_view(value: &Value) -> Option<ClientInstance> {
 }
 
 impl Snapshot {
+    fn selection_owner(&self) -> Option<(ClientInstance, &str)> {
+        let active = self.active.as_ref()?;
+        let owner = known_puuid(active.summoner["puuid"].as_str())?;
+        Some((active.instance, owner))
+    }
+
     fn observe_room(&self, flow: &mut RoomFlow) -> Option<crate::lcu::RoomAction> {
         let active = self.active.as_ref();
         let sample = active.and_then(|client| client.room.as_ref());
@@ -364,8 +374,6 @@ impl Snapshot {
             (CLIENT, "summoner") => Some(json!({"me": active.map(|client| &client.summoner)})),
             (aux_activity::NAMESPACE, "state") => Some(json!({
                 "view": active.and_then(|client| client.aux_activity.view()),
-                "verifyingDraft": active.is_some_and(|client| matches!(client.phase.as_str(), "ChampSelect" | "ReadyCheck" | "Matchmaking")
-                    && matches!(client.aux_activity, AuxActivity::Unconfirmed)),
             })),
             (opgg_window::NAMESPACE, "state") => Some(json!({
                 "draft": active.and_then(|client| client.companions.opgg).map(OpggTarget::view),
@@ -526,6 +534,9 @@ impl RuntimeState {
     ) -> Option<crate::lcu::RoomAction> {
         let due = snapshot.observe_room(&mut self.room_flow);
         self.post_game.observe(&snapshot, Instant::now());
+        if self.snapshot.selection_owner() != snapshot.selection_owner() {
+            self.aram.reset();
+        }
         let previous_mode = self.confirmed_draft_mode.take();
         self.confirmed_draft_mode = snapshot.active.as_ref().and_then(|active| {
             let view = active.aux_activity.view();
@@ -545,7 +556,7 @@ impl RuntimeState {
                         view.and_then(|view| view.game_id)
                             .or_else(|| active.session["gameData"]["gameId"].as_u64()),
                     )
-                    && view.is_none_or(|view| view.game_mode == mode.mode)
+                    && view.is_none_or(|view| view.game_mode == Some(mode.mode))
             })
         });
         if self.aram_paused && self.snapshot.left_draft(&snapshot) {
@@ -897,6 +908,21 @@ impl ClientRuntime {
         if let Some(turn) = self.post_game_turn(client.instance) {
             self.process_post_game(app, client, generation, turn).await;
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn automate_aram_fixture(
+        &self,
+        client: &LocalClient,
+        flow: &Value,
+        select: &Value,
+        pick: &Value,
+    ) {
+        let generation = self.state.lock().unwrap().generation;
+        let flow = serde_json::from_value(flow.clone()).expect("fixture gameflow");
+        let options = AramOptions::from_saved(pick, &Value::Null);
+        self.automate_aram(generation, client, &flow, select, &options)
+            .await;
     }
 
     #[cfg(test)]
@@ -1716,7 +1742,7 @@ impl ClientRuntime {
                 return None;
             }
             let view = active.aux_activity.view()?;
-            if view.phase != AuxPhase::ChampSelect || !matches!(view.game_mode, "ARAM" | "KIWI") {
+            if view.phase != AuxPhase::ChampSelect || view.game_mode.is_none() {
                 return None;
             }
             let player = active.summoner["puuid"].as_str()?;
@@ -1790,7 +1816,7 @@ impl ClientRuntime {
             || (matches!(direct_phase, Some("ReadyCheck" | "Matchmaking")) && flow.is_none()
                 && event_draft.is_some_and(|draft| {
                     draft["gameId"].as_u64().is_some_and(|id| id > 0)
-                        && matches!(draft["queueId"].as_u64(), Some(450 | 2400))
+                        && draft["queueId"].as_u64().and_then(AramMode::from_queue_id).is_some()
                 })));
         let raw_phase = if phase_from_event { "ChampSelect" } else { direct_phase.unwrap_or("") };
         let phase = match raw_phase {
@@ -1856,6 +1882,7 @@ impl ClientRuntime {
         ).await;
         let (selection, selection_from_event) = selection?;
         let presentation_only = selection_from_event || phase_from_event;
+        let live_selection = selection.as_ref().filter(|_| !presentation_only);
         let player = summoner.as_ref().map(|player| player.puuid.as_str());
         let (previous_game_mode, draft_mode_conflicted, retired_game_id) = if demand.aux {
             let mut state = self.state.lock().ok();
@@ -1894,12 +1921,12 @@ impl ClientRuntime {
         let companions = demand.targets(
             client.instance,
             session,
-            if presentation_only { None } else { selection.as_ref() },
+            live_selection,
             summoner.as_ref().map(|player| player.puuid.as_str()),
             previous_chart,
         );
-        let extras = if demand.aux && !presentation_only && raw_phase == "ChampSelect" {
-            if let Some(select) = selection.as_ref().filter(|select| select.is_object()) {
+        let extras = if demand.aux && raw_phase == "ChampSelect" {
+            if let Some(select) = live_selection {
                 self.transport
                     .read_aux_selection_extras(&target, select)
                     .await
@@ -1952,7 +1979,7 @@ impl ClientRuntime {
             AuxActivity::Inactive
         };
         let gameflow_view = json!(session);
-        let use_for_automation = automate && !presentation_only && session.is_some();
+        let use_for_automation = automate && live_selection.is_some() && session.is_some();
         Ok(client.alive().then(|| {
             let client = ActiveClient {
                 instance: client.instance,
@@ -2260,6 +2287,14 @@ impl ClientRuntime {
         let Some(scope) = SelectionScope::from_sample(client.instance, flow, select) else {
             return cancel(None);
         };
+        let owner = self.state.lock().ok().and_then(|state| {
+            let (instance, owner) = state.snapshot.selection_owner()?;
+            (instance == client.instance).then(|| owner.to_owned())
+        });
+        let Some(owner) = owner.filter(|owner| scope.matches_player(select, owner)) else {
+            return cancel(None);
+        };
+        let expected_owner = Some((client.instance, owner.as_str()));
         let Ok(target) = client.target() else {
             return cancel(None);
         };
@@ -2289,7 +2324,9 @@ impl ClientRuntime {
             let Ok(mut state) = self.state.lock() else {
                 return;
             };
-            if state.generation != generation || state.aram_paused {
+            if !state.scheduled_selection_generation_is_current(generation)
+                || state.snapshot.selection_owner() != expected_owner
+            {
                 return;
             }
             state
@@ -2300,7 +2337,16 @@ impl ClientRuntime {
             return;
         };
         let latest = tokio::time::timeout(Duration::from_millis(650), async {
-            if self.transport.read_phase(&target).await?.as_deref() != Some("ChampSelect") {
+            let (phase, summoner) = join(
+                self.transport.read_phase(&target),
+                self.transport.read_current_summoner(&target),
+            )
+            .await;
+            let summoner = summoner?;
+            if phase?.as_deref() != Some("ChampSelect")
+                || known_puuid(summoner.as_ref().map(|player| player.puuid.as_str()))
+                    != Some(owner.as_str())
+            {
                 return Ok(Value::Null);
             }
             let current_flow = if let ScheduledStep::Trade { offer, .. } = due.step {
@@ -2320,6 +2366,7 @@ impl ClientRuntime {
             let latest = self.transport.read_champ_select(&target).await?;
             let latest_flow = current_flow.as_ref().unwrap_or(flow);
             if SelectionScope::from_sample(client.instance, latest_flow, &latest) != Some(due.scope)
+                || !due.scope.matches_player(&latest, &owner)
             {
                 return Ok(Value::Null);
             }
@@ -2338,6 +2385,7 @@ impl ClientRuntime {
         let _writer = self.selection_writes.lock().await;
         let authorized = self.state.lock().is_ok_and(|mut state| {
             state.scheduled_selection_generation_is_current(generation)
+                && state.snapshot.selection_owner() == expected_owner
                 && state.aram.mark_attempted(due)
         });
         if authorized {
@@ -2353,13 +2401,13 @@ fn draft_exit_is_confirmed(
     reads: Option<&RoomReads>,
     activity: Option<&AuxActivity>,
 ) -> bool {
-    let known_exit = matches!(
+    let is_exit_phase = |phase: &str| matches!(
         phase,
         "None" | "Lobby" | "Matchmaking" | "ReadyCheck" | "GameStart"
             | "InProgress" | "Reconnect" | "WaitingForStats" | "PreEndOfGame"
             | "EndOfGame" | "TerminatedInError"
     );
-    if !known_exit
+    if !is_exit_phase(phase)
         || activity.and_then(AuxActivity::view).is_some_and(|view| {
             view.phase == AuxPhase::ChampSelect && view.game_id == Some(retired.game_id)
         })
@@ -2369,23 +2417,18 @@ fn draft_exit_is_confirmed(
 
     let eligible_flow = |flow: &GameflowSession| {
         flow.game_data.as_ref().is_none_or(|data| data.is_custom_game != Some(true))
-            && match flow.queue().and_then(|queue| queue.id) {
-                Some(id) => matches!(id, 450 | 2400),
-                None => flow.aux_game_mode().is_none_or(|mode| matches!(mode, "ARAM" | "KIWI")),
+            && if flow.queue().and_then(|queue| queue.id).is_some() {
+                flow.queue_id().and_then(AramMode::from_queue_id).is_some()
+            } else {
+                QueueIdentity::from_lcu(None, flow.aux_game_mode()) != QueueIdentity::Other
             }
     };
     let flow_confirms_exit = flow.is_some_and(|flow| {
-        let flow_exit = matches!(
-            flow.phase.as_str(),
-            "None" | "Lobby" | "Matchmaking" | "ReadyCheck" | "GameStart"
-                | "InProgress" | "Reconnect" | "WaitingForStats" | "PreEndOfGame"
-                | "EndOfGame" | "TerminatedInError"
-        );
         let flow_game_id = flow.game_data.as_ref().and_then(|data| data.game_id);
         let game_id_matches = flow_game_id
             .filter(|&id| id > 0)
             .is_none_or(|id| id == retired.game_id);
-        flow_exit && game_id_matches && eligible_flow(flow)
+        is_exit_phase(&flow.phase) && game_id_matches && eligible_flow(flow)
     });
     let flow_still_in_champ_select = flow.is_some_and(|flow| flow.phase == "ChampSelect");
     let flow_is_contradictory = flow.is_some_and(|flow| !eligible_flow(flow));
@@ -2395,7 +2438,7 @@ fn draft_exit_is_confirmed(
 
     let room_confirms_exit = reads.is_some_and(|reads| match phase {
         "Lobby" => reads.lobby.as_ref().is_some_and(|lobby| {
-            matches!(lobby["gameConfig"]["queueId"].as_u64(), Some(450 | 2400))
+            lobby["gameConfig"]["queueId"].as_u64().and_then(AramMode::from_queue_id).is_some()
                 && lobby["gameConfig"]["isCustom"] != true
                 && lobby["members"].as_array().is_some_and(|members| {
                     members
@@ -2404,10 +2447,10 @@ fn draft_exit_is_confirmed(
                 })
         }),
         "Matchmaking" => reads.search_read && reads.search.as_ref().is_some_and(|search| {
-            matches!(search["queueId"].as_u64(), Some(450 | 2400))
+            search["queueId"].as_u64().and_then(AramMode::from_queue_id).is_some()
         }),
         "ReadyCheck" => reads.ready_verified && reads.search.as_ref().is_some_and(|search| {
-            matches!(search["queueId"].as_u64(), Some(450 | 2400))
+            search["queueId"].as_u64().and_then(AramMode::from_queue_id).is_some()
         }),
         _ => false,
     });
@@ -2776,6 +2819,45 @@ mod companion_tests {
         assert!(snapshot("ChampSelect", 25).left_draft(&snapshot("Lobby", 0)));
         assert!(snapshot("ChampSelect", 25).left_draft(&snapshot("ChampSelect", 26)));
         assert!(snapshot("ChampSelect", 25).left_draft(&Snapshot::default()));
+    }
+
+    #[test]
+    fn resg_discovers_a_numbered_hextech_draft_without_a_flow_queue_number() {
+        let demand = CompanionDemand { resg: true, ..Default::default() };
+        let instance = ClientInstance { pid: 42, created_at: 1 };
+        let flow: GameflowSession = serde_json::from_value(json!({
+            "phase": "ChampSelect",
+            "gameData": {
+                "gameId": 8521, "isCustomGame": false,
+                "queue": {"gameMode": "ARAM", "type": "ARAM"}
+            }
+        })).unwrap();
+        let mut selection = json!({
+            "gameId": 8521, "queueId": 2400, "localPlayerCellId": 0,
+            "isCustomGame": false, "isSpectating": false,
+            "myTeam": [{"cellId": 0, "puuid": "owner", "championId": 55}]
+        });
+        assert!(demand.reads_selection("ChampSelect", Some(&flow), false));
+        assert_eq!(
+            demand.targets(instance, Some(&flow), Some(&selection), Some("owner"), None)
+                .resg.map(|target| target.champion_id),
+            Some(55)
+        );
+        let both = CompanionDemand { opgg: true, ..demand };
+        let targets = |draft: &Value| {
+            both.targets(instance, Some(&flow), Some(draft), Some("owner"), None)
+        };
+        let valid = targets(&selection);
+        assert!(valid.opgg.is_some() && valid.resg.is_some());
+        selection["myTeam"][0]["puuid"] = json!("different-owner");
+        let conflicting = targets(&selection);
+        assert!(conflicting.opgg.is_none() && conflicting.resg.is_none());
+        selection["myTeam"][0]["puuid"] = json!("00000000-0000-0000-0000-000000000000");
+        let anonymous = targets(&selection);
+        assert!(anonymous.opgg.is_some() && anonymous.resg.is_some());
+
+        selection["queueId"] = json!(450);
+        assert!(targets(&selection).resg.is_none());
     }
 
     #[test]

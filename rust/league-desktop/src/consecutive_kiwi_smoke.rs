@@ -1,9 +1,10 @@
 //! Two League drafts on the same verified HTTPS connection and native Mini window.
 use super::{
-    assert_color_portrait, check_renderer, click, mini_client_fixture::PLAYER,
-    partial_kiwi_selection_smoke::DraftFixture, reconcile_companions, set_preference,
-    wait_for_close, wait_for_popup, AppHandle, ClientRuntime, Manager, MiniClient, WebviewWindow,
-    AUX_WINDOW, OPGG_WINDOW, RESG_NAMESPACE,
+    assert_color_portrait, check_renderer, click,
+    mini_client_fixture::PLAYER,
+    partial_kiwi_selection_smoke::{DraftFixture, STOCK_IDLE_MINI},
+    reconcile_companions, set_preference, wait_for_close, wait_for_popup, AppHandle, ClientRuntime,
+    Manager, MiniClient, WebviewWindow, AUX_WINDOW, OPGG_WINDOW, RESG_NAMESPACE,
 };
 use crate::client_discovery::LocalClient;
 use serde_json::{json, Value};
@@ -330,15 +331,9 @@ async fn second_draft_portraits(
             r#"
         document.querySelector('.aux-activity[data-phase=ChampSelect] .current-champion[data-champion-id="{champion}"] img')?.naturalWidth > 1 &&
         document.querySelector('.bench [data-champion-id="{bench}"][aria-disabled={disabled}] img')?.naturalWidth > 1 &&
-        !document.querySelector('.aux-draft-confirming, .current-champion[data-champion-id="22"], .bench [data-champion-id="103"]') &&
-        {notice}
+        !document.querySelector('.aux-draft-confirming, .aux-draft-waiting, .aux-draft-timer, .current-champion[data-champion-id="22"], .bench [data-champion-id="103"]')
         "#,
             disabled = !actionable,
-            notice = if actionable {
-                "!document.querySelector('.aux-draft-waiting')"
-            } else {
-                "!!document.querySelector('.aux-draft-waiting')"
-            },
         ),
         label,
         || {},
@@ -373,14 +368,8 @@ async fn swap_in_second_draft(
         gameflow["gameData"]["gameId"], state["view"]["gameMode"], state["view"]["championId"]
     );
     assert_eq!(state["view"]["gameMode"], "KIWI", "{label}");
+    assert_eq!(state["view"]["timerPhase"], "FINALIZATION", "{label}");
     second_draft_portraits(aux, champion, bench, actionable, label).await;
-    check_renderer(
-        aux,
-        r#"/^5\s*(秒|s)$/.test(document.querySelector('.aux-draft-timer')?.textContent.trim())"#,
-        "the second draft shows the current server's five seconds",
-        || {},
-    )
-    .await;
     if !actionable {
         // Observe both rejected shapes on the old build before reporting failure.
         return false;
@@ -468,11 +457,10 @@ async fn six_bench_portraits(
                 const slots = [...document.querySelectorAll('.bench [data-champion-id]')];
                 return decoded(own, {champion}) && slots.length === 6 &&
                     {bench}.every(id => slots.some(slot => decoded(slot, id))) &&
-                    !document.querySelector('.aux-draft-confirming') &&
+                    !document.querySelector('.aux-draft-confirming, .aux-draft-waiting, .aux-draft-timer') &&
                     ({actionable}
                         ? slots.find(slot => Number(slot.dataset.championId) === {first})?.getAttribute('aria-disabled') === 'false'
-                        : slots.every(slot => slot.getAttribute('aria-disabled') === 'true')) &&
-                    /^18\s*(秒|s)$/.test(document.querySelector('.aux-draft-timer')?.textContent.trim());
+                        : slots.every(slot => slot.getAttribute('aria-disabled') === 'true'));
             }})()"#,
             bench = json!(bench),
             first = bench[0],
@@ -518,21 +506,15 @@ async fn mislabeled_queue_draft(
         .unwrap()
         .unwrap();
     println!(
-        "HKSLGT_KIWI_MISLABELED_QUEUE: phase={} mode={} champion={} bench={} actionable={} confirming={}",
-        state["view"]["phase"], state["view"]["gameMode"], state["view"]["championId"],
-        state["view"]["bench"], state["view"]["selectionActionable"], state["verifyingDraft"]
+        "HKSLGT_KIWI_MISLABELED_QUEUE: phase={} mode={} champion={} bench={} actionable={}",
+        state["view"]["phase"],
+        state["view"]["gameMode"],
+        state["view"]["championId"],
+        state["view"]["bench"],
+        state["view"]["selectionActionable"]
     );
-    if state["view"].is_null() && state["verifyingDraft"] == true {
-        check_renderer(
-            aux,
-            "!!document.querySelector('.aux-draft-confirming') && !document.querySelector('.current-champion, .bench')",
-            "old bundled Mini reproduces the confirmation banner and missing selection UI",
-            || {},
-        )
-        .await;
-        panic!("queue 2400 with CLASSIC metadata reproduced the missing selection UI in Windows WebView2");
-    }
     assert_eq!(state["view"]["gameMode"], "KIWI");
+    assert_eq!(state["view"]["timerPhase"], "FINALIZATION");
     assert_eq!(state["view"]["selectionActionable"], true);
     six_bench_portraits(
         aux,
@@ -643,6 +625,79 @@ async fn reject_second_draft_write(
     assert_forged_swap_blocked(aux, &app.state::<MiniClient>(), bench, label).await;
 }
 
+async fn check_automatic_bench_owner(
+    app: &AppHandle,
+    client: &Arc<LocalClient>,
+    aux: &WebviewWindow,
+    champion: u32,
+    target: u32,
+) {
+    let runtime = app.state::<ClientRuntime>();
+    let server = app.state::<MiniClient>();
+    let mut gameflow = kiwi_flow("ChampSelect", SECOND_GAME);
+    gameflow["gameData"]["queue"]["type"] = json!("ARAM");
+    let mut draft = selection(SECOND_GAME, champion, target, 18_000);
+    draft["timer"]["totalTimeInPhase"] = json!(30_000);
+    let response = |selection| DraftFixture {
+        gameflow: Some(gameflow.clone()),
+        selection: Some(selection),
+        current_champion: Some(champion),
+        ..Default::default()
+    };
+    let pick = json!({
+        "aram": {
+            "enabled": true,
+            "champions": {"default": [target]},
+            "benchSwapAccumulatedDelaySeconds": 0
+        }
+    });
+
+    sample(app, client, "ChampSelect", response(draft.clone())).await;
+    second_draft_portraits(
+        aux,
+        champion,
+        target,
+        true,
+        "confirmed draft before the auto-swap",
+    )
+    .await;
+    let before = server.scene.lock().unwrap().writes.len();
+
+    // Keep the planner's applied snapshot stable and change only the owner in the fresh TLS read.
+    let mut conflicting = draft.clone();
+    conflicting["myTeam"][0]["puuid"] = json!("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+    serve_draft(app, "ChampSelect", response(conflicting));
+    runtime
+        .automate_aram_fixture(client, &gameflow, &draft, &pick)
+        .await;
+    assert_eq!(
+        server.scene.lock().unwrap().writes.len(),
+        before,
+        "the same game, cell and bench do not authorize an auto-swap for another account"
+    );
+
+    // Run the positive control after the rejection to avoid deduping away the unsafe attempt.
+    serve_draft(app, "ChampSelect", response(draft.clone()));
+    runtime
+        .automate_aram_fixture(client, &gameflow, &draft, &pick)
+        .await;
+    assert_eq!(
+        &server.scene.lock().unwrap().writes[before..],
+        &[("POST".to_owned(), format!("{BENCH_SWAP}{target}"))],
+        "the identical automatic selection for the signed-in player must write exactly once"
+    );
+    runtime.sample_fixture(app, client).await;
+    second_draft_portraits(
+        aux,
+        target,
+        champion,
+        true,
+        "client readback after the verified auto-swap",
+    )
+    .await;
+    println!("HKSLGT_KIWI_AUTOMATIC_BENCH_OWNER: different owner sent zero writes; signed-in owner swapped once and read back");
+}
+
 pub(super) async fn check(app: &AppHandle) {
     set_preference(app, AUX_WINDOW, "enabled", true);
     set_preference(app, OPGG_WINDOW, "enabled", false);
@@ -736,8 +791,8 @@ pub(super) async fn check(app: &AppHandle) {
     );
     check_renderer(
         &aux,
-        "!!document.querySelector('.aux-draft-confirming') && !document.querySelector('.current-champion[data-champion-id=\"55\"]')",
-        "unknown game conflict cannot render the second draft before the first exits",
+        STOCK_IDLE_MINI,
+        "an unknown game conflict uses the original idle placeholder before the first exits",
         || {},
     )
     .await;
@@ -957,6 +1012,7 @@ pub(super) async fn check(app: &AppHandle) {
     mislabeled_queue_draft(app, &client, &aux, champion, bench).await;
     assert_eq!(aux.hwnd().unwrap(), hwnd);
     assert!(aux.is_visible().unwrap());
+    check_automatic_bench_owner(app, &client, &aux, bench, champion).await;
 
     next["queueId"] = json!(420);
     sample(
@@ -973,7 +1029,7 @@ pub(super) async fn check(app: &AppHandle) {
     .await;
     check_renderer(
         &aux,
-        "!document.querySelector('.current-champion, .bench')",
+        STOCK_IDLE_MINI,
         "explicit non-ARAM cannot retain the prior draft",
         || {},
     )
@@ -992,6 +1048,7 @@ pub(super) async fn check(app: &AppHandle) {
             ("POST".to_owned(), format!("{BENCH_SWAP}136")),
             ("POST".to_owned(), format!("{BENCH_SWAP}55")),
             ("POST".to_owned(), format!("{BENCH_SWAP}136")),
+            ("POST".to_owned(), format!("{BENCH_SWAP}55")),
         ]
     );
 
@@ -1040,5 +1097,5 @@ pub(super) async fn check(app: &AppHandle) {
         "the actual queue caption did not skip a displayed second: {whole_seconds:?}"
     );
     assert_eq!(aux.hwnd().unwrap(), hwnd);
-    println!("HKSLGT_CONSECUTIVE_KIWI_PASS: same Mini, three verified bench swaps with decoded client readback, no stale or forged writes; displayed seconds {whole_seconds:?} over {span:.0}ms");
+    println!("HKSLGT_CONSECUTIVE_KIWI_PASS: same Mini, three manual and one automatic verified bench swaps with decoded client readback, no stale or forged writes; displayed seconds {whole_seconds:?} over {span:.0}ms");
 }

@@ -46,6 +46,8 @@ struct ReadyFixture {
 struct Scene {
     phase: String,
     queue_id: u64,
+    flow_queue_override: Option<u64>,
+    omit_search_queue: bool,
     game_id: u64,
     response: String,
     direct_ready_response: String,
@@ -714,17 +716,22 @@ fn serve_http<S: Read + Write>(
                     let game_id = (!incomplete).then_some(scene.game_id);
                     let phase = scene.phase.clone();
                     scene.session_observations.push((phase, game_id, started_at));
+                    let queue_id = scene.flow_queue_override.unwrap_or(scene.queue_id);
                     if incomplete {
-                        json!({"phase":scene.phase,"gameData":{"isCustomGame":false,"queue":{"id":scene.queue_id,"gameMode":mode,"type":mode}}})
+                        json!({"phase":scene.phase,"gameData":{"isCustomGame":false,"queue":{"id":queue_id,"gameMode":mode,"type":mode}}})
                     } else {
-                        json!({"phase":scene.phase,"gameData":{"gameId":scene.game_id,"isCustomGame":false,"queue":{"id":scene.queue_id,"gameMode":mode,"type":mode}}})
+                        json!({"phase":scene.phase,"gameData":{"gameId":scene.game_id,"isCustomGame":false,"queue":{"id":queue_id,"gameMode":mode,"type":mode}}})
                     }
                 }
                 "/lol-lobby/v2/lobby" => {
                     json!({"partyId":"fixture-party","gameConfig":{"queueId":scene.queue_id,"gameMode":mode,"isCustom":false},"localMember":{"puuid":PLAYER,"isLeader":true},"members":[{"puuid":PLAYER,"isLeader":true}],"invitations":[]})
                 }
                 "/lol-matchmaking/v1/search" => {
-                    json!({"queueId":scene.queue_id,"readyCheck":{"state":"InProgress","playerResponse":scene.response}})
+                    let mut search = json!({"readyCheck":{"state":"InProgress","playerResponse":scene.response}});
+                    if !scene.omit_search_queue {
+                        search["queueId"] = json!(scene.queue_id);
+                    }
+                    search
                 }
                 "/lol-matchmaking/v1/ready-check" if scene.direct_ready_available => {
                     json!({"state":"InProgress","playerResponse":scene.direct_ready_response})
@@ -1012,6 +1019,52 @@ fn ready_check_event_does_not_accept_non_aram_queue() {
 }
 
 #[test]
+#[ignore = "requires a disposable Windows desktop runner; exercises disagreeing ready-check queues"]
+fn ready_check_rejects_conflicting_flow_and_lobby_queue_numbers() {
+    let mut fixture = ReadyFixture::start(2400);
+    let (app, _client) = app_with_runtime_options(
+        &fixture,
+        RoomOptions { accept: true, accept_delay: Duration::ZERO, ..Default::default() },
+    );
+    let app_handle = app.handle().clone();
+    tauri::async_runtime::block_on(async {
+        consume_startup_refresh(&app).await;
+        let monitor = tauri::async_runtime::spawn(monitor(app_handle));
+        assert!(wait_for_lobby(&app, &fixture).await);
+        assert!(fixture.wait_subscribed(Duration::from_secs(3)).await);
+        let started = Instant::now();
+        {
+            let mut scene = fixture.scene.lock().unwrap();
+            scene.phase = "ReadyCheck".into();
+            scene.flow_queue_override = Some(420);
+            scene.omit_search_queue = true;
+        }
+        fixture.emit_phase("ReadyCheck");
+        fixture.emit_ready("None");
+        assert!(wait_for_phase(&app, "ReadyCheck", Duration::from_secs(1)).await);
+        for path in ["/lol-gameflow/v1/session", "/lol-matchmaking/v1/ready-check"] {
+            assert!(fixture
+                .wait_for_request_after(path, started, Duration::from_secs(1))
+                .await
+                .is_some());
+        }
+        assert!(
+            fixture.receive_post(Duration::from_millis(750)).await.is_none(),
+            "conflicting queue numbers must not authorize an automatic accept"
+        );
+
+        fixture.scene.lock().unwrap().flow_queue_override = None;
+        fixture.emit_ready_delete_create();
+        assert!(
+            fixture.receive_post(Duration::from_secs(1)).await.is_some(),
+            "consistent Hextech queue numbers must accept despite the CLASSIC label"
+        );
+        assert_eq!(fixture.post_count(), 1);
+        monitor.abort();
+    });
+}
+
+#[test]
 #[ignore = "requires a disposable Windows desktop runner; exercises authenticated post-game WSS wake and deadline scheduling"]
 fn post_game_ballot_event_wakes_fast_and_return_observes_upstream_deadline() {
     let fixture = ReadyFixture::start(450);
@@ -1280,14 +1333,16 @@ fn post_game_incomplete_successful_revalidation_requires_a_verified_ballot() {
             .await
             .expect("the immediate return revalidation must receive the incomplete 200 session");
         let after = fixture.session_observations();
-        let last_three: Vec<_> = after
+        let through_revalidation: Vec<_> = after
             .iter()
-            .filter(|(phase, _, at)| phase == "EndOfGame" && *at >= before.last().unwrap().2)
+            .filter(|(phase, _, at)| {
+                phase == "EndOfGame" && *at >= before.last().unwrap().2 && *at <= incomplete_at
+            })
             .map(|(_, game_id, _)| *game_id)
             .collect();
         assert!(
-            last_three.ends_with(&[Some(7733), Some(7733), None]),
-            "unexpected session sequence: {last_three:?}"
+            through_revalidation.ends_with(&[Some(7733), Some(7733), None]),
+            "unexpected session sequence: {through_revalidation:?}"
         );
         assert!(fixture
             .request_trace()

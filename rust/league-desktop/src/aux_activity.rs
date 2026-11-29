@@ -1,5 +1,9 @@
 use super::GameflowSession;
-use serde::Serialize;
+use maxgamestudio_league_core::{
+    aram_queue::{AramMode, QueueIdentity},
+    known_puuid,
+};
+use serde::{Serialize, Serializer};
 use serde_json::Value;
 
 pub(crate) const NAMESPACE: &str = "aux-activity-main";
@@ -21,7 +25,7 @@ pub(crate) struct AuxSelectionObservation<'a> {
     pub(crate) extras: Option<&'a AuxSelectionExtras>,
     pub(crate) current_champion: Option<u32>,
     pub(crate) player: Option<&'a str>,
-    pub(crate) previous_game_mode: Option<&'static str>,
+    pub(crate) previous_game_mode: Option<AramMode>,
     pub(crate) retired_game_id: Option<u64>,
     pub(crate) presentation_only: bool,
 }
@@ -72,7 +76,8 @@ pub(crate) struct AuxView {
     queue_id: Option<u64>,
     #[serde(skip)]
     pub(crate) selection_player: Option<String>,
-    pub(crate) game_mode: &'static str,
+    #[serde(serialize_with = "serialize_game_mode")]
+    pub(crate) game_mode: Option<AramMode>,
     pub(crate) queue_name: Option<String>,
     pub(crate) map_name: Option<String>,
     pub(crate) mode_icon_path: Option<String>,
@@ -84,7 +89,6 @@ pub(crate) struct AuxView {
     pub(crate) ready_response: Option<&'static str>,
     pub(crate) champion_id: Option<u32>,
     pub(crate) bench: Vec<u32>,
-    pub(crate) remaining_seconds: Option<u64>,
     pub(crate) bench_enabled: bool,
     pub(crate) timer_phase: Option<String>,
     pub(crate) local_player_cell_id: Option<i64>,
@@ -106,7 +110,7 @@ pub(crate) struct AuxView {
 pub(crate) struct ConfirmedDraftMode {
     game_id: u64,
     player: String,
-    pub(crate) mode: &'static str,
+    pub(crate) mode: AramMode,
 }
 
 impl ConfirmedDraftMode {
@@ -115,7 +119,7 @@ impl ConfirmedDraftMode {
         player: Option<&str>,
         game_id: Option<u64>,
     ) -> bool {
-        signed_in_player(player).is_none_or(|player| player == self.player)
+        known_puuid(player).is_none_or(|player| player == self.player)
             && game_id.filter(|&id| id > 0).is_none_or(|id| id == self.game_id)
     }
 
@@ -127,27 +131,25 @@ impl ConfirmedDraftMode {
     ) -> bool {
         let flow_queue = flow.and_then(GameflowSession::queue);
         let selection_queue = selection.and_then(|draft| positive_id(&draft["queueId"]));
-        let flow_queue_id = flow_queue.and_then(|queue| u64::try_from(queue.id?).ok());
+        let flow_queue_id = flow.and_then(GameflowSession::queue_id);
         let roster_player = selection
-            .and_then(|draft| draft_player(draft, signed_in_player(player)))
+            .and_then(|draft| draft_player(draft, known_puuid(player)))
             .and_then(|row| row["puuid"].as_str());
         self.matches_available_identity(player, flow.and_then(game_id))
             && self.matches_available_identity(
                 roster_player, selection.and_then(|draft| positive_id(&draft["gameId"])),
             )
-            && [selection_queue, flow_queue_id].into_iter().flatten().all(|queue| {
-                matches!((queue, self.mode), (0, _) | (450, "ARAM") | (2400, "KIWI"))
-            })
-            && (flow_queue_id.is_some_and(|id| id > 0)
-                || flow_queue.and_then(|queue| queue.game_mode.as_deref())
-                    .is_none_or(|mode| matches!(mode, "" | "ARAM" | "KIWI")))
+            && [selection_queue, flow_queue_id].into_iter().flatten()
+                .all(|queue| AramMode::from_queue_id(queue) == Some(self.mode))
+            && QueueIdentity::from_lcu(flow_queue_id, flow_queue.and_then(|queue| queue.game_mode.as_deref()))
+                != QueueIdentity::Other
     }
 
     pub(crate) fn mode_for_same_game(
         &self,
         player: Option<&str>,
         select: &Value,
-    ) -> Option<&'static str> {
+    ) -> Option<AramMode> {
         (positive_id(&select["gameId"]) == Some(self.game_id)
             && player == Some(self.player.as_str()))
             .then_some(self.mode)
@@ -197,7 +199,7 @@ impl AuxActivity {
     ) -> Self {
         let direct_selection = phase == "ChampSelect";
         let flow_missing = flow.is_none();
-        let signed_in = signed_in_player(observed.player);
+        let signed_in = known_puuid(observed.player);
         let select = observed.session.filter(|value| value.is_object());
         let select_game = select.and_then(|select| positive_id(&select["gameId"]));
         let draft_queue = select.and_then(|select| positive_id(&select["queueId"]));
@@ -234,8 +236,8 @@ impl AuxActivity {
             && flow.is_some_and(|flow| {
                 let flow_game = game_id(flow);
                 let same_game = select_game.is_some() && select_game == flow_game;
-                let same_aram_queue = matches!(draft_queue, Some(450 | 2400))
-                    && flow.queue().and_then(|queue| u64::try_from(queue.id?).ok()) == draft_queue;
+                let same_aram_queue = draft_queue.and_then(AramMode::from_queue_id).is_some()
+                    && flow.queue_id() == draft_queue;
                 let confirms_live_pick = same_pick()
                     && (phase.is_empty() || (signed_in.is_some() && same_aram_queue));
                 compatible_ids(select_game, flow_game)
@@ -244,7 +246,8 @@ impl AuxActivity {
             });
         if promoted && config.is_some_and(|config| {
             config["isCustom"] == true
-                || config["gameMode"].as_str().is_some_and(|mode| !matches!(mode, "" | "ARAM" | "KIWI"))
+                || QueueIdentity::from_lcu(config["queueId"].as_u64(), config["gameMode"].as_str())
+                    == QueueIdentity::Other
         }) {
             return Self::Unconfirmed;
         }
@@ -278,21 +281,21 @@ impl AuxActivity {
                     return Self::Inactive;
                 }
                 if same_game {
-                    let old_queue = flow_queue_id(old);
-                    if old_queue.is_some_and(|id| aram_queue_mode(id).is_none()) {
-                        return Self::Inactive;
-                    }
-                    if old_queue.is_none() && draft_queue.and_then(aram_queue_mode).is_none()
-                        && old.aux_game_mode().is_some_and(|mode| !matches!(mode, "ARAM" | "KIWI"))
-                    {
-                        return Self::Unconfirmed;
+                    let old_queue = old.queue_id();
+                    if QueueIdentity::from_lcu(old_queue, old.aux_game_mode()) == QueueIdentity::Other {
+                        if old_queue.is_some() {
+                            return Self::Inactive;
+                        }
+                        if draft_queue.and_then(AramMode::from_queue_id).is_none() {
+                            return Self::Unconfirmed;
+                        }
                     }
                 }
                 // An older phase may fill in a missing queue for the same game.
                 // If ChampSelect already reports its queue, use that observation.
                 (same_game && draft_queue.is_none()).then_some(old)
             }
-            Some(old) if direct_selection && matches!(draft_queue, Some(450 | 2400))
+            Some(old) if direct_selection && draft_queue.and_then(AramMode::from_queue_id).is_some()
                 && matches!(old.phase.as_str(), "InProgress" | "WaitingForStats" | "PreEndOfGame" | "EndOfGame")
                 && game_id(old).zip(select_game).is_some_and(|(old, current)| old != current)
                 && signed_in.is_some() && select.is_some_and(live_draft) && same_pick() => None,
@@ -319,17 +322,13 @@ impl AuxActivity {
         } else {
             lobby_queue.or(search_queue)
         };
-        let flow_queue_id = flow.and_then(flow_queue_id);
-        if in_selection && !compatible_ids(selected_queue, flow_queue_id) {
-            return Self::Unconfirmed;
-        }
-        if lobby_queue.is_none() && !compatible_ids(search_queue, flow_queue_id) {
+        let flow_queue_id = flow.and_then(GameflowSession::queue_id);
+        if matches!(phase, AuxPhase::Matchmaking | AuxPhase::ReadyCheck)
+            && !compatible_ids(selected_queue, flow_queue_id)
+        {
             return Self::Unconfirmed;
         }
         let queue = selected_queue.or(flow_queue_id);
-        if in_selection && queue.is_some_and(|queue| aram_queue_mode(queue).is_none()) {
-            return Self::Inactive;
-        }
         let config = config.filter(|_| compatible_ids(lobby_queue, queue));
         let matching_flow = flow.filter(|_| compatible_ids(flow_queue_id, queue));
         if config.is_some_and(|config| config["isCustom"] == true)
@@ -341,33 +340,32 @@ impl AuxActivity {
         }
         let lobby_mode = config
             .and_then(|config| config["gameMode"].as_str().filter(|mode| !mode.is_empty()));
-        let queue_mode = queue.and_then(aram_queue_mode);
         let declared_mode = lobby_mode.or_else(|| matching_flow.and_then(GameflowSession::queue)
             .and_then(|q| q.game_mode.as_deref()).filter(|mode| !mode.is_empty()));
         // A map can be reused by several queues. It is weaker than the actual queue.
-        let mode = if in_selection && queue.is_some() {
-            declared_mode.or(queue_mode)
+        let mode_label = if in_selection && queue.is_some() {
+            declared_mode
         } else {
             declared_mode.or_else(|| matching_flow.and_then(GameflowSession::aux_game_mode))
         };
-        let queue_label_disagrees = mode.zip(queue_mode).is_some_and(|(mode, queue_mode)| mode != queue_mode);
-        if !in_selection && mode
-            .zip(queue_mode)
-            .is_some_and(|(mode, queue_mode)| mode != queue_mode)
-        {
-            return Self::Unconfirmed;
-        }
+        let identity = if in_selection {
+            let Some(identity) = QueueIdentity::from_draft(flow_queue_id, selected_queue, mode_label) else {
+                return Self::Unconfirmed;
+            };
+            identity
+        } else {
+            QueueIdentity::from_lcu(queue, mode_label)
+        };
         let same_game_mode = observed.previous_game_mode.filter(|_| {
             direct_selection && signed_in.is_some() && select_game.is_some() && queue.is_none()
                 && select.is_some_and(live_draft)
         });
-        let game_mode = match queue_mode.or(mode).or(same_game_mode) {
-            Some("ARAM") => "ARAM",
-            Some("KIWI") => "KIWI",
-            _ if owns_live_bench && queue.is_none() => "",
-            Some(_) => return Self::Inactive,
-            None if queue.is_some() => return Self::Inactive,
-            None => return Self::Unconfirmed,
+        let game_mode = match identity {
+            QueueIdentity::Aram(mode) => Some(mode),
+            QueueIdentity::Unknown if same_game_mode.is_some() => same_game_mode,
+            _ if owns_live_bench && queue.is_none() => None,
+            QueueIdentity::Other => return Self::Inactive,
+            QueueIdentity::Unknown => return Self::Unconfirmed,
         };
 
         let mut view = AuxView {
@@ -391,7 +389,6 @@ impl AuxActivity {
             ready_response: None,
             champion_id: None,
             bench: Vec::new(),
-            remaining_seconds: None,
             bench_enabled: false,
             timer_phase: None,
             local_player_cell_id: None,
@@ -419,7 +416,7 @@ impl AuxActivity {
                 .as_i64()
                 .filter(|&cell| cell >= 0);
             let player = draft_player(select, signed_in);
-            let row_player = signed_in_player(player.and_then(|player| player["puuid"].as_str()));
+            let row_player = known_puuid(player.and_then(|player| player["puuid"].as_str()));
             if row_player
                 .zip(signed_in)
                 .is_some_and(|(roster, current)| roster != current)
@@ -435,6 +432,8 @@ impl AuxActivity {
                 .as_str()
                 .filter(|phase| matches!(*phase, "PLANNING" | "BAN_PICK" | "FINALIZATION" | "GAME_STARTING"))
                 .map(str::to_owned);
+            let queue_label_disagrees = queue.is_some() && mode_label.zip(game_mode)
+                .is_some_and(|(label, mode)| label != mode.label());
             let queue_alias_confirmed = !queue_label_disagrees
                 || (select_game.is_some() && select_game == flow_game && row_player == signed_in);
             let synchronized = queue_alias_confirmed && matching_flow.is_some_and(|flow| {
@@ -445,7 +444,7 @@ impl AuxActivity {
             // while gameflow is unavailable or still reports a known retired game.
             let self_identified_draft = (flow_missing || replaced_identified_game)
                 && select_game.is_some()
-                && draft_queue.and_then(aram_queue_mode).is_some()
+                && draft_queue.and_then(AramMode::from_queue_id).is_some()
                 && row_player == signed_in
                 && current_pick.is_some()
                 && current_pick == roster_pick
@@ -454,7 +453,7 @@ impl AuxActivity {
                 && select["timer"]["adjustedTimeLeftInPhase"].as_u64().is_some_and(|ms| ms > 0);
             view.selection_actionable = direct_selection
                 && !observed.presentation_only
-                && !game_mode.is_empty()
+                && game_mode.is_some()
                 && (synchronized || self_identified_draft)
                 && signed_in.is_some()
                 && cell.is_some()
@@ -510,10 +509,6 @@ impl AuxActivity {
             view.bench_enabled = select["benchEnabled"]
                 .as_bool()
                 .unwrap_or(!view.bench.is_empty());
-            view.remaining_seconds = select["timer"]["adjustedTimeLeftInPhase"]
-                .as_u64()
-                .filter(|&milliseconds| select["timer"]["isInfinite"] != true && milliseconds < 86_400_000)
-                .map(|milliseconds| milliseconds.div_ceil(1000));
         } else {
             if config.is_some() {
                 view.party_size = lobby
@@ -562,15 +557,13 @@ impl AuxActivity {
 
 impl AuxView {
     pub(crate) fn confirmed_mode(&self) -> Option<ConfirmedDraftMode> {
-        if !matches!(self.phase, AuxPhase::ReadyCheck | AuxPhase::ChampSelect)
-            || self.game_mode.is_empty()
-        {
+        if !matches!(self.phase, AuxPhase::ReadyCheck | AuxPhase::ChampSelect) {
             return None;
         }
         Some(ConfirmedDraftMode {
             game_id: self.game_id?,
             player: self.selection_player.clone()?,
-            mode: self.game_mode,
+            mode: self.game_mode?,
         })
     }
 
@@ -583,6 +576,13 @@ impl AuxView {
             && original.queue_id.is_none_or(|id| self.queue_id == Some(id))
             && self.game_id == original.game_id
     }
+}
+
+fn serialize_game_mode<S: Serializer>(
+    mode: &Option<AramMode>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(mode.map(AramMode::label).unwrap_or_default())
 }
 
 fn normalized_ids(ids: &[u32]) -> Vec<u32> {
@@ -642,7 +642,7 @@ fn retired_flow_can_be_ignored(
     let Some(current_game_id) = positive_id(&select["gameId"]) else {
         return false;
     };
-    let Some(queue_id) = positive_id(&select["queueId"]).filter(|id| matches!(*id, 450 | 2400)) else {
+    let Some(queue_id) = positive_id(&select["queueId"]).filter(|id| AramMode::from_queue_id(*id).is_some()) else {
         return false;
     };
     let Some(player) = signed_in else {
@@ -680,24 +680,12 @@ fn retired_flow_can_be_ignored(
         )
     };
     let old_queue_raw = flow.queue().and_then(|queue| queue.id);
-    let old_queue = old_queue_raw
-        .and_then(|id| u64::try_from(id).ok())
-        .filter(|&id| id > 0);
-    let old_mode = flow.aux_game_mode();
+    let old_queue = flow.queue_id();
     old_matches_retired
         && flow.game_data.as_ref().is_none_or(|data| data.is_custom_game != Some(true))
         && (old_queue_raw.is_none() || old_queue.is_some())
-        && old_queue.is_none_or(|queue| {
-            if exact_retired_id {
-                matches!(queue, 450 | 2400)
-            } else {
-                queue == queue_id
-            }
-        })
-        && old_queue.map_or_else(
-            || old_mode.is_none_or(|mode| matches!(mode, "ARAM" | "KIWI")),
-            |queue| aram_queue_mode(queue).is_some(),
-        )
+        && old_queue.is_none_or(|queue| exact_retired_id || queue == queue_id)
+        && QueueIdentity::from_lcu(old_queue, flow.aux_game_mode()) != QueueIdentity::Other
 }
 
 fn flow_refers_to_retired_game(flow: &GameflowSession, retired_game_id: u64) -> bool {
@@ -710,10 +698,6 @@ fn flow_refers_to_retired_game(flow: &GameflowSession, retired_game_id: u64) -> 
                 | "TerminatedInError"
         ),
     }
-}
-
-fn signed_in_player(player: Option<&str>) -> Option<&str> {
-    player.filter(|player| !player.is_empty() && *player != "00000000-0000-0000-0000-000000000000")
 }
 
 fn compatible_ids(left: Option<u64>, right: Option<u64>) -> bool {
@@ -741,18 +725,6 @@ fn draft_player<'a>(select: &'a Value, signed_in: Option<&str>) -> Option<&'a Va
 
 fn game_id(flow: &GameflowSession) -> Option<u64> {
     flow.game_data.as_ref()?.game_id.filter(|&id| id > 0)
-}
-
-fn flow_queue_id(flow: &GameflowSession) -> Option<u64> {
-    u64::try_from(flow.queue()?.id?).ok().filter(|&id| id > 0)
-}
-
-fn aram_queue_mode(queue: u64) -> Option<&'static str> {
-    match queue {
-        450 => Some("ARAM"),
-        2400 => Some("KIWI"),
-        _ => None,
-    }
 }
 
 fn positive_id(value: &Value) -> Option<u64> {
@@ -863,7 +835,27 @@ mod tests {
     }
 
     #[test]
-    fn selection_shows_own_champion_bench_and_timer_before_the_numeric_game_id_arrives() {
+    fn a_confirmed_ready_check_uses_its_number_despite_a_shared_or_stale_label() {
+        for mode in ["ARAM", "CLASSIC"] {
+            let flow: GameflowSession = serde_json::from_value(json!({
+                "phase": "ReadyCheck",
+                "gameData": {"gameId": 42, "queue": {"id": 2400, "gameMode": mode}}
+            }))
+            .unwrap();
+            let lobby = json!({"gameConfig": {"queueId": 2400, "gameMode": mode}});
+            let mut search = json!({"queueId": 2400, "readyCheck": {"playerResponse": "None"}});
+            let activity = AuxActivity::project("ReadyCheck", Some(&flow), Some(&lobby), Some(&search), None);
+            assert_eq!(view(activity)["gameMode"], "KIWI");
+            search["queueId"] = json!(450);
+            assert_eq!(
+                AuxActivity::project("ReadyCheck", Some(&flow), Some(&lobby), Some(&search), None),
+                AuxActivity::Unconfirmed
+            );
+        }
+    }
+
+    #[test]
+    fn selection_shows_own_champion_and_bench_before_the_numeric_game_id_arrives() {
         let selection = json!({
             "queueId": 2400, "gameId": 0, "localPlayerCellId": 2, "isSpectating": false,
             "myTeam": [
@@ -871,7 +863,7 @@ mod tests {
                 { "cellId": 2, "championId": 22, "puuid": "fixture-local" }
             ],
             "benchChampions": [{ "championId": 103 }, { "championId": 103 }, { "championId": 0 }],
-            "timer": { "adjustedTimeLeftInPhase": 17810 }
+            "timer": { "phase": "FINALIZATION", "adjustedTimeLeftInPhase": 17810 }
         });
         let data = view(AuxActivity::project(
             "ChampSelect",
@@ -883,7 +875,8 @@ mod tests {
         assert_eq!(data["gameMode"], "KIWI");
         assert_eq!(data["championId"], 22);
         assert_eq!(data["bench"], json!([103]));
-        assert_eq!(data["remainingSeconds"], 18);
+        assert_eq!(data["timerPhase"], "FINALIZATION");
+        assert!(data.get("remainingSeconds").is_none());
         assert!(data.get("myTeam").is_none());
         assert!(data.get("gameId").is_none());
     }
@@ -914,7 +907,7 @@ mod tests {
             assert_eq!(data["gameMode"], "KIWI");
             assert_eq!(data["championId"], 103);
             assert_eq!(data["bench"], json!([22]));
-            assert_eq!(data["remainingSeconds"], 21);
+            assert_eq!(data["timerPhase"], "FINALIZATION");
             assert_eq!(data["selectionActionable"], false);
         }
     }
@@ -1108,11 +1101,14 @@ mod tests {
 
     #[test]
     fn rejects_spectators_and_non_aram_without_reusing_old_players() {
-        let other = json!({"gameConfig":{ "queueId": 420, "gameMode": "CLASSIC" }});
-        assert_eq!(
-            AuxActivity::project("Lobby", None, Some(&other), None, None),
-            AuxActivity::Inactive
-        );
+        for mode in ["CLASSIC", "ARAM", "KIWI"] {
+            let ranked = json!({"gameConfig":{ "queueId": 420, "gameMode": mode }});
+            assert_eq!(
+                AuxActivity::project("Lobby", None, Some(&ranked), None, None),
+                AuxActivity::Inactive,
+                "ranked queue with a {mode} label"
+            );
+        }
         let spectator = json!({"queueId": 2400, "isSpectating": true, "localPlayerCellId": 0,
                                "myTeam":[{"cellId": 0, "championId": 103}]});
         assert_eq!(
@@ -1147,7 +1143,7 @@ mod tests {
             assert_eq!(data["phase"], "ChampSelect");
             assert_eq!(data["championId"], 157);
             assert_eq!(data["bench"], json!([22]));
-            assert_eq!(data["remainingSeconds"], 16);
+            assert_eq!(data["timerPhase"], "FINALIZATION");
             assert_eq!(data["selectionActionable"], false);
         }
         for phase in ["Lobby", "InProgress", "PreEndOfGame", "None"] {
@@ -1178,7 +1174,7 @@ mod tests {
         let data = view(observe(&selection, 77, Some("owner")));
         assert_eq!(data["championId"], 77);
         assert_eq!(data["bench"], json!([268]));
-        assert_eq!(data["remainingSeconds"], 2);
+        assert_eq!(data["timerPhase"], "FINALIZATION");
         assert_eq!(data["selectionActionable"], false);
         assert_eq!(observe(&selection, 55, Some("owner")), AuxActivity::Unconfirmed);
         assert_eq!(observe(&selection, 77, Some("different-player")), AuxActivity::Unconfirmed);
@@ -1283,7 +1279,7 @@ mod tests {
         });
         let current = observe(shared_aram_label, Some(8521), Some(55));
         let current = current.view().unwrap();
-        assert_eq!(current.game_mode, "KIWI");
+        assert_eq!(current.game_mode, Some(AramMode::Kiwi));
         assert!(current.selection_actionable);
         let contradictory_zero_id = json!({
             "phase":"EndOfGame","gameData":{"gameId":0,"queue":{"id":450,"gameMode":"ARAM"}}
@@ -1355,7 +1351,7 @@ mod tests {
                 previous_game_mode:previous.mode_for_same_game(player, select), ..Default::default()});
         let data = view(sample(&select, Some("owner")));
         assert_eq!(data["gameMode"], "KIWI");
-        assert_eq!(data["remainingSeconds"], 16);
+        assert_eq!(data["timerPhase"], "FINALIZATION");
         assert_eq!(data["championId"], 157);
         assert_eq!(data["bench"], json!([22]));
         assert_eq!(data["selectionActionable"], false);

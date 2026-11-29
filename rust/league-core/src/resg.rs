@@ -1,5 +1,9 @@
 //! Select the public RESG champion page from the current local League session.
 
+use crate::{
+    aram_queue::{AramMode, QueueIdentity},
+    known_puuid,
+};
 use serde_json::Value;
 use url::Url;
 
@@ -64,15 +68,35 @@ pub fn select_resg_champion(
     champ_select: &Value,
     puuid: Option<&str>,
 ) -> Option<u32> {
+    let phase = phase?;
     let game = &session["gameData"];
-    if game["queue"]["gameMode"] != "KIWI" {
+    let queue = &game["queue"];
+    let flow_queue = queue["id"].as_u64();
+    let mode = queue["gameMode"].as_str();
+    let identity = if phase == "ChampSelect" {
+        QueueIdentity::from_draft(flow_queue, champ_select["queueId"].as_u64(), mode)?
+    } else {
+        QueueIdentity::from_lcu(flow_queue, mode)
+    };
+    if identity != QueueIdentity::Aram(AramMode::Kiwi) {
         return None;
     }
-    match phase? {
+    match phase {
         "ChampSelect" => {
+            let game_id = game["gameId"].as_u64().filter(|&id| id > 0);
+            let draft_game = champ_select["gameId"].as_u64().filter(|&id| id > 0);
+            if game_id.zip(draft_game).is_some_and(|(game, draft)| game != draft) {
+                return None;
+            }
             let cell = champ_select["localPlayerCellId"].as_i64()?;
             let player = entries(&champ_select["myTeam"])
                 .find(|entry| entry["cellId"].as_i64() == Some(cell))?;
+            if known_puuid(puuid)
+                .zip(known_puuid(player["puuid"].as_str()))
+                .is_some_and(|(owner, row)| owner != row)
+            {
+                return None;
+            }
             // A bench swap updates the team before the old pick action.
             champion(player).or_else(|| {
                 entries(&champ_select["actions"])
@@ -84,7 +108,7 @@ pub fn select_resg_champion(
             })
         }
         "GameStart" | "InProgress" | "Reconnect" => {
-            let puuid = puuid.filter(|value| !value.is_empty())?;
+            let puuid = known_puuid(puuid)?;
             entries(&game["playerChampionSelections"])
                 .find(|entry| entry["puuid"] == puuid)
                 .and_then(champion)

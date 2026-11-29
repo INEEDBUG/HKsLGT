@@ -29,10 +29,11 @@ const VISIBLE_CHAMPION: &str = r#"
     document.querySelector('.aux-activity[data-phase="ChampSelect"]') !== null &&
     document.querySelector('.current-champion[data-champion-id="103"] img')?.naturalWidth > 1
 "#;
-const NO_DRAFT: &str = r#"
-    document.querySelector('.aux-activity')?.getAttribute('data-phase') === null &&
-    document.querySelector('.current-champion') === null &&
-    document.querySelector('.bench') === null
+pub(super) const STOCK_IDLE_MINI: &str = r#"
+    /^(No active activities|当前没有进行中的活动)$/.test(
+        document.querySelector('.aux-activity:not([data-phase]) > .items-center.justify-center > span')?.textContent.trim()
+    ) &&
+    !document.querySelector('.current-champion, .bench, [data-action=leave-game], .aux-draft-confirming')
 "#;
 
 pub(super) async fn check(app: &AppHandle) {
@@ -85,12 +86,13 @@ pub(super) async fn check(app: &AppHandle) {
             .expect("read the current synthetic draft").expect("Mini state present");
         assert_eq!(state["view"]["phase"],"ChampSelect", "phase={phase}, missing={phase_missing}, loading={profile_loading}");
         assert_eq!(state["view"]["selectionActionable"],false);
+        assert_eq!(state["view"]["timerPhase"], "FINALIZATION");
         check_renderer(&aux, r#"
             document.querySelector('.aux-activity[data-phase="ChampSelect"] .current-champion[data-champion-id="157"] img')?.naturalWidth > 1 &&
             document.querySelector('.bench [data-champion-id="22"][aria-disabled="true"] img')?.naturalWidth > 1 &&
-            /^16\s*(秒|s)$/.test(document.querySelector('.aux-draft-timer')?.textContent.trim()) &&
+            !document.querySelector('.aux-draft-timer, .aux-draft-waiting') &&
             document.querySelector('[data-action="leave-game"]')?.disabled === true"#,
-            "live Yasuo, bench and 16 seconds during a partial KIWI draft", || {}).await;
+            "live Yasuo and read-only bench in the original Mini layout", || {}).await;
         assert_eq!(aux.hwnd().unwrap(), window);
     }
     {
@@ -101,9 +103,13 @@ pub(super) async fn check(app: &AppHandle) {
         });
     }
     runtime.sample_fixture(app, &client).await;
-    check_renderer(&aux,
-        "document.querySelector('.aux-draft-confirming[role=status]') && !document.querySelector('.current-champion, .bench, [data-action=\"leave-game\"]')",
-        "an unclassified current draft shows verification and clears all prior KIWI data", || {}).await;
+    check_renderer(
+        &aux,
+        STOCK_IDLE_MINI,
+        "an unclassified draft shows the original idle placeholder and clears prior KIWI data",
+        || {},
+    )
+    .await;
 
     // The login response recovers while both queue sources are still missing.
     // Retain only the confirmed mode and show the new picks from this session.
@@ -124,10 +130,10 @@ pub(super) async fn check(app: &AppHandle) {
     check_renderer(&aux, r#"
         document.querySelector('.aux-activity[data-phase="ChampSelect"] .current-champion[data-champion-id="77"] img')?.naturalWidth > 1 &&
         document.querySelector('.bench [data-champion-id="268"][aria-disabled="true"] img')?.naturalWidth > 1 &&
-        /^2\s*(秒|s)$/.test(document.querySelector('.aux-draft-timer')?.textContent.trim()) &&
+        !document.querySelector('.aux-draft-timer, .aux-draft-waiting') &&
         document.querySelector('[data-action="leave-game"]')?.disabled === true &&
         !document.querySelector('.aux-draft-confirming')
-    "#, "same draft recovers after a gap with the latest picks and two seconds left", || {}).await;
+    "#, "same draft recovers after a gap with the latest picks", || {}).await;
     assert_eq!(aux.hwnd().unwrap(), window);
     assert_eq!(server.scene.lock().unwrap().writes.len(), writes);
 
@@ -175,7 +181,7 @@ pub(super) async fn check(app: &AppHandle) {
         &aux,
         r#"document.querySelector('.bench [data-champion-id="22"][aria-disabled="true"] img')?.naturalWidth > 1 &&
            !document.querySelector('.bench [data-champion-id="55"]') &&
-           document.querySelector('.aux-draft-waiting[role=status]')?.textContent.trim().length > 0 &&
+           !document.querySelector('.aux-draft-waiting') &&
            document.querySelector('[data-action="leave-game"]')?.disabled === true"#,
         "real bench shown without exposing an ally or enabling any write", || {},
     ).await;
@@ -265,7 +271,7 @@ pub(super) async fn check(app: &AppHandle) {
             selection: Some(conflict), current_champion: Some(103), ..Default::default()
         });
         runtime.sample_fixture(app, &client).await;
-        check_renderer(&aux, NO_DRAFT, "the conflicting sample clears the draft", || {}).await;
+        check_renderer(&aux, STOCK_IDLE_MINI, "the conflicting sample clears the draft", || {}).await;
         let mut incomplete = selection.clone();
         incomplete["queueId"] = Value::Null;
         incomplete["myTeam"][0]["puuid"] = Value::Null;
@@ -273,7 +279,7 @@ pub(super) async fn check(app: &AppHandle) {
             selection: Some(incomplete), current_champion: Some(103), ..Default::default()
         });
         runtime.sample_fixture(app, &client).await;
-        check_renderer(&aux, NO_DRAFT, "a missing queue cannot resurrect a rejected draft", || {}).await;
+        check_renderer(&aux, STOCK_IDLE_MINI, "a missing queue cannot resurrect a rejected draft", || {}).await;
     }
 
     selection["gameId"] = json!(7813);
@@ -284,7 +290,7 @@ pub(super) async fn check(app: &AppHandle) {
     runtime.sample_fixture(app, &client).await;
     check_renderer(
         &aux,
-        NO_DRAFT,
+        STOCK_IDLE_MINI,
         "clears data on a conflicting game ID",
         || {},
     )
@@ -301,7 +307,7 @@ pub(super) async fn check(app: &AppHandle) {
     runtime.sample_fixture(app, &client).await;
     check_renderer(
         &aux,
-        NO_DRAFT,
+        STOCK_IDLE_MINI,
         "stale KIWI should not survive a known CLASSIC draft",
         || {},
     )
@@ -327,7 +333,7 @@ pub(super) async fn check(app: &AppHandle) {
         .expect("disconnect only the owned fixture");
     check_renderer(
         &aux,
-        NO_DRAFT,
+        STOCK_IDLE_MINI,
         "disconnect clears the rendered game and roster",
         || {},
     )

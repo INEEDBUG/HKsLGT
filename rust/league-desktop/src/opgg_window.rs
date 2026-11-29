@@ -7,6 +7,7 @@ use crate::{
     desktop::{close_opgg_companion, show_opgg_companion},
     lcu::GameflowSession,
 };
+use maxgamestudio_league_core::aram_queue::AramMode;
 use serde_json::{json, Value};
 use std::{
     sync::Mutex,
@@ -19,16 +20,9 @@ pub(crate) const NAMESPACE: &str = "opgg-guide-main";
 const LABEL: &str = "opgg";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum OpggMode {
-    Aram,
-    Kiwi,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct OpggTarget {
     pub(crate) scope: SelectionScope,
     pub(crate) champion_id: Option<u32>,
-    mode: OpggMode,
 }
 
 impl OpggTarget {
@@ -38,11 +32,6 @@ impl OpggTarget {
         select: &Value,
     ) -> Option<Self> {
         let scope = SelectionScope::from_sample(instance, flow, select)?;
-        let mode = if flow.is_hextech_aram() {
-            OpggMode::Kiwi
-        } else {
-            OpggMode::Aram
-        };
         let cell = select["localPlayerCellId"].as_i64()?;
         let player = select["myTeam"]
             .as_array()?
@@ -55,21 +44,20 @@ impl OpggTarget {
         Some(Self {
             scope,
             champion_id,
-            mode,
         })
     }
 
     pub(crate) fn view(self) -> Value {
         json!({
-            "gameMode": match self.mode { OpggMode::Aram => "ARAM", OpggMode::Kiwi => "KIWI" },
+            "gameMode": self.scope.mode,
             "championId": self.champion_id,
         })
     }
 
     pub(crate) fn guide_url(self, alias: Option<&str>) -> String {
-        let mode_page = match self.mode {
-            OpggMode::Aram => "https://op.gg/lol/modes/aram",
-            OpggMode::Kiwi => "https://op.gg/lol/modes/aram-mayhem",
+        let mode_page = match self.scope.mode {
+            AramMode::Aram => "https://op.gg/lol/modes/aram",
+            AramMode::Kiwi => "https://op.gg/lol/modes/aram-mayhem",
         };
         // Aliases come from the verified local catalog. Accept one URL path
         // segment and use the official mode page if the name is unavailable.

@@ -418,9 +418,14 @@ async fn check_missing_http_session(
     check_renderer(aux, r#"
         document.querySelector('.current-champion[data-champion-id="22"] img')?.naturalWidth > 1 &&
         document.querySelector('.bench [data-champion-id="103"][aria-disabled=true] img')?.naturalWidth > 1 &&
-        /^18\s*(秒|s)$/.test(document.querySelector('.aux-draft-timer')?.textContent.trim()) &&
-        !!document.querySelector('.aux-draft-waiting')
-    "#, "authenticated KIWI roster and timer rendered read-only during the HTTP 404", || {}).await;
+        !document.querySelector('.aux-draft-timer, .aux-draft-waiting')
+    "#, "authenticated KIWI roster rendered read-only in the original layout during the HTTP 404", || {}).await;
+    let (_, state) = runtime
+        .fields(crate::lcu::aux_activity::NAMESPACE, "state")
+        .unwrap()
+        .unwrap();
+    assert_eq!(state["view"]["timerPhase"], "FINALIZATION");
+    assert_eq!(state["view"]["selectionActionable"], false);
     aux.eval(
         r#"
         window.__TAURI__.core.invoke('league_call', {

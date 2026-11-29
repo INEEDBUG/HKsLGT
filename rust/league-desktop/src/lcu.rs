@@ -2,7 +2,11 @@
 
 use base64::Engine as _;
 use crate::aram_automation::{AramOptions, ScheduledStep, SelectionLists};
-use maxgamestudio_league_core::{auto_select::AutoSelectAction, resg::select_resg_champion};
+use maxgamestudio_league_core::{
+    aram_queue::{AramMode, QueueIdentity},
+    auto_select::AutoSelectAction,
+    resg::select_resg_champion,
+};
 use reqwest::{redirect::Policy, Client, RequestBuilder, StatusCode};
 use rustls::pki_types::{pem::PemObject, CertificateDer};
 use rustls::{client::Resumption, crypto::ring, ClientConfig, RootCertStore};
@@ -154,15 +158,23 @@ impl GameflowSession {
     }
 
     pub(crate) fn is_aram(&self) -> bool {
-        matches!(self.game_mode(), Some("ARAM" | "KIWI"))
+        self.queue_identity().aram_mode().is_some()
     }
 
     pub(crate) fn is_hextech_aram(&self) -> bool {
-        self.game_mode() == Some("KIWI")
+        self.queue_identity() == QueueIdentity::Aram(AramMode::Kiwi)
     }
 
     pub(crate) fn queue(&self) -> Option<&GameflowQueue> {
         self.game_data.as_ref()?.queue.as_ref()
+    }
+
+    pub(crate) fn queue_id(&self) -> Option<u64> {
+        u64::try_from(self.queue()?.id?).ok().filter(|&id| id > 0)
+    }
+
+    pub(crate) fn queue_identity(&self) -> QueueIdentity {
+        QueueIdentity::from_lcu(self.queue_id(), self.game_mode())
     }
 
     pub(crate) fn aux_queue_name(&self) -> Option<&str> {
@@ -198,7 +210,8 @@ impl GameflowSession {
     pub(crate) fn resg_champion(&self, selection: &Value, puuid: Option<&str>) -> Option<u32> {
         let game = self.game_data.as_ref()?;
         let private_sample = json!({"gameData": {
-            "queue": {"gameMode": self.game_mode()},
+            "gameId": game.game_id,
+            "queue": game.queue,
             "playerChampionSelections": game.player_champion_selections,
             "teamOne": game.team_one,
             "teamTwo": game.team_two,
@@ -1311,6 +1324,26 @@ mod tests {
     }
 
     #[test]
+    fn live_aram_identity_uses_the_queue_number_before_the_mode_label() {
+        for (id, label, aram, hextech) in [
+            (Some(2400), "CLASSIC", true, true),
+            (Some(450), "KIWI", true, false),
+            (Some(420), "KIWI", false, false),
+            (Some(0), "KIWI", true, true),
+            (None, "ARAM", true, false),
+            (None, "CLASSIC", false, false),
+        ] {
+            let session: GameflowSession = serde_json::from_value(serde_json::json!({
+                "phase": "ChampSelect",
+                "gameData": { "queue": { "id": id, "gameMode": label } }
+            }))
+            .unwrap();
+            assert_eq!(session.is_aram(), aram, "{id:?} / {label}");
+            assert_eq!(session.is_hextech_aram(), hextech, "{id:?} / {label}");
+        }
+    }
+
+    #[test]
     fn resg_uses_the_local_champion_without_exposing_the_roster() {
         let mut source = serde_json::json!({
             "phase": "ChampSelect",
@@ -1328,6 +1361,12 @@ mod tests {
         });
         let session: GameflowSession = serde_json::from_value(source.clone()).unwrap();
         assert_eq!(session.resg_champion(&select, None), Some(23));
+        let mut other_draft = select.clone();
+        other_draft["queueId"] = serde_json::json!(450);
+        assert_eq!(session.resg_champion(&other_draft, None), None);
+        other_draft["queueId"] = serde_json::json!(2400);
+        other_draft["gameId"] = serde_json::json!(20);
+        assert_eq!(session.resg_champion(&other_draft, None), None);
         let renderer = serde_json::to_value(session).unwrap();
         assert!(renderer["gameData"].get("teamOne").is_none());
         assert!(renderer["gameData"]
@@ -1346,6 +1385,15 @@ mod tests {
         );
 
         source["gameData"]["queue"]["gameMode"] = serde_json::json!("ARAM");
+        let session: GameflowSession = serde_json::from_value(source.clone()).unwrap();
+        assert_eq!(session.resg_champion(&select, Some("self-fixture")), None);
+
+        source["gameData"]["queue"]["id"] = serde_json::json!(2400);
+        let session: GameflowSession = serde_json::from_value(source.clone()).unwrap();
+        assert_eq!(session.resg_champion(&select, Some("self-fixture")), Some(22));
+
+        source["gameData"]["queue"]["id"] = serde_json::json!(420);
+        source["gameData"]["queue"]["gameMode"] = serde_json::json!("KIWI");
         let session: GameflowSession = serde_json::from_value(source).unwrap();
         assert_eq!(session.resg_champion(&select, Some("self-fixture")), None);
     }

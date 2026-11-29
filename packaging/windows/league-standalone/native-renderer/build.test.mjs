@@ -203,8 +203,18 @@ const currentPage = computed(() => {
   const native = config.plugins[0].transform(source, indicator)?.code ?? source
   assert.match(native, /<ChampSelect v-if="currentPage === 'champ-select'"/)
   assert.match(native, /<Lounge v-else-if="currentPage === 'lounge'"/)
+  assert.match(native, /<Placeholder v-else\s*\/>/)
   assert.match(native, /provideNativeAuxActivity/)
-  assert.doesNotMatch(native, /syncError|Champion bench/)
+  assert.doesNotMatch(native, /aux-draft-confirming|verifyingDraft|syncError|Champion bench/)
+})
+
+test('the Mini adapter leaves the stock bench and champion-selection layout free of added countdowns or notices', () => {
+  const adapter = readFileSync(new URL('./mini-renderer.mjs', import.meta.url), 'utf8')
+  const renderer = createNativeRendererConfig({}, stagedSource, outDir).plugins[0]
+  const activity = renderer.load(renderer.resolveId(MINI_ACTIVITY_MODULE))
+  assert.doesNotMatch(adapter, /aux-draft-timer|remainingSeconds/)
+  assert.doesNotMatch(adapter, /aux-draft-waiting/)
+  assert.doesNotMatch(activity, /remainingSeconds|verifyingDraft/)
 })
 
 test('Mini actions wait for current activity, send scoped payloads once and surface rejections', async () => {
@@ -245,8 +255,12 @@ test('Mini actions wait for current activity, send scoped payloads once and surf
   assert.equal(await activity.run('leaveGame'), false)
   await mounted()
   assert.equal(activity.selectionBlocked.value, true)
-  assert.equal(await activity.run('swapBenchChampion', 103), false)
-  assert.equal(await activity.run('leaveGame'), false)
+  for (const action of [
+    ['swapBenchChampion', 103], ['leaveGame'], ['chooseChampion', 22, false],
+    ['selectSkin', 22001], ['pauseAutoSelect', true], ['charityReroll'], ['reroll']
+  ]) {
+    assert.equal(await activity.run(...action), false)
+  }
   assert.deepEqual(calls, [])
   activity.view.value.selectionActionable = true
   const pick = activity.run('chooseChampion', 22, false)
