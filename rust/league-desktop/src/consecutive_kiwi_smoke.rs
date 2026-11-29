@@ -287,6 +287,17 @@ fn second_draft(gameflow: Value, champion: u32, bench: u32) -> DraftFixture {
     }
 }
 
+fn late_second_draft(gameflow: Value, champion: u32, bench: u32) -> DraftFixture {
+    let mut draft = second_draft(gameflow, champion, bench);
+    let select = draft.selection.as_mut().unwrap();
+    select["timer"]["adjustedTimeLeftInPhase"] = json!(3_000);
+    select["myTeam"] = json!([
+        {"cellId":0,"puuid":PLAYER,"championId":champion,"spell1Id":7,"spell2Id":6},
+        {"cellId":1,"championId":17,"spell1Id":4,"spell2Id":32}
+    ]);
+    draft
+}
+
 async fn assert_forged_swap_blocked(
     aux: &WebviewWindow,
     server: &MiniClient,
@@ -341,6 +352,29 @@ async fn second_draft_portraits(
     .await;
 }
 
+async fn late_second_draft_team(aux: &WebviewWindow, champion: u32, label: &str) {
+    check_renderer(
+        aux,
+        &format!(
+            r#"(() => {{
+                const rows = [...document.querySelectorAll('.mini-team .mini-team-member')];
+                if (rows.length !== 2 || rows[0].dataset.local !== 'true' ||
+                    rows[1].dataset.local !== 'false') return false;
+                const decoded = (row, selector) => row.querySelector(selector)?.naturalWidth > 1;
+                return decoded(rows[0], '.mini-team-champion[data-champion-id="{champion}"] img') &&
+                    decoded(rows[0], '.mini-team-spell[data-spell-id="7"] img') &&
+                    decoded(rows[0], '.mini-team-spell[data-spell-id="6"] img') &&
+                    decoded(rows[1], '.mini-team-champion[data-champion-id="17"] img') &&
+                    decoded(rows[1], '.mini-team-spell[data-spell-id="4"] img') &&
+                    decoded(rows[1], '.mini-team-spell[data-spell-id="32"] img');
+            }})()"#
+        ),
+        label,
+        || {},
+    )
+    .await;
+}
+
 async fn swap_in_second_draft(
     app: &AppHandle,
     client: &Arc<LocalClient>,
@@ -355,7 +389,7 @@ async fn swap_in_second_draft(
         app,
         client,
         "ChampSelect",
-        second_draft(gameflow.clone(), champion, bench),
+        late_second_draft(gameflow.clone(), champion, bench),
     )
     .await;
     let (_, state) = runtime
@@ -367,9 +401,23 @@ async fn swap_in_second_draft(
         "HKSLGT_CONSECUTIVE_KIWI_BENCH: {label}, flowGame={} mode={} champion={} actionable={actionable}",
         gameflow["gameData"]["gameId"], state["view"]["gameMode"], state["view"]["championId"]
     );
+    if state["view"].is_null() {
+        check_renderer(aux, STOCK_IDLE_MINI, label, || {}).await;
+        panic!("{label}: the three-second second draft reproduced the old idle placeholder");
+    }
     assert_eq!(state["view"]["gameMode"], "KIWI", "{label}");
     assert_eq!(state["view"]["timerPhase"], "FINALIZATION", "{label}");
     second_draft_portraits(aux, champion, bench, actionable, label).await;
+    late_second_draft_team(aux, champion, label).await;
+    for selector in [
+        format!(r#".current-champion[data-champion-id="{champion}"] img"#),
+        format!(r#".bench [data-champion-id="{bench}"] img"#),
+        r#".mini-team-champion[data-champion-id="17"] img"#.to_owned(),
+    ] {
+        aux.eval("delete document.documentElement.dataset.smokeColored")
+            .unwrap();
+        assert_color_portrait(aux, &selector).await;
+    }
     if !actionable {
         // Observe both rejected shapes on the old build before reporting failure.
         return false;
@@ -808,6 +856,48 @@ pub(super) async fn check(app: &AppHandle) {
     sample(
         app,
         &client,
+        "InProgress",
+        DraftFixture {
+            gameflow: Some(kiwi_flow("ChampSelect", FIRST_GAME)),
+            ..Default::default()
+        },
+    )
+    .await;
+    let (_, intervening) = runtime
+        .fields(crate::lcu::aux_activity::NAMESPACE, "state")
+        .unwrap()
+        .unwrap();
+    assert!(
+        intervening["view"].is_null(),
+        "a direct in-game sample without selection no longer publishes the first draft"
+    );
+    wait_for_close(app, "aux", || {}).await;
+
+    // The second roster can arrive before the last terminal sample of game one.
+    // That provisional view must not take ownership of game one's retirement.
+    sample(
+        app,
+        &client,
+        "ChampSelect",
+        late_second_draft(kiwi_flow("InProgress", FIRST_GAME), 55, 136),
+    )
+    .await;
+    let provisional = wait_for_popup(app, "aux", || {}).await;
+    assert_eq!(provisional.hwnd().unwrap(), hwnd);
+    second_draft_portraits(
+        &aux,
+        55,
+        136,
+        false,
+        "the second roster can be visible before the first game's exit is confirmed",
+    )
+    .await;
+    assert_forged_swap_blocked(&aux, &server, 136, "the provisional second roster is read-only")
+        .await;
+
+    sample(
+        app,
+        &client,
         "EndOfGame",
         DraftFixture {
             gameflow: Some(kiwi_flow("EndOfGame", FIRST_GAME)),
@@ -845,7 +935,7 @@ pub(super) async fn check(app: &AppHandle) {
     let (clock, before_polls) = queue_clock(app, &client, &aux).await;
     room(app, &client, &aux, "ReadyCheck").await;
 
-    let mut choosing = second_draft(kiwi_flow("EndOfGame", FIRST_GAME), 0, 22);
+    let mut choosing = second_draft(kiwi_flow("ReadyCheck", SECOND_GAME), 0, 22);
     let draft = choosing.selection.as_mut().unwrap();
     draft["allowSubsetChampionPicks"] = json!(true);
     draft["timer"] = json!({"phase":"BAN_PICK","isInfinite":false,"adjustedTimeLeftInPhase":9000});
@@ -861,7 +951,10 @@ pub(super) async fn check(app: &AppHandle) {
         .fields(crate::lcu::aux_activity::NAMESPACE, "state")
         .unwrap()
         .unwrap();
-    assert_eq!(opening["view"]["timerPhase"], "BAN_PICK");
+    assert_eq!(
+        opening["view"]["timerPhase"], "BAN_PICK",
+        "a provisional second draft must not be retired by the first game's exit"
+    );
     assert_eq!(opening["view"]["selectionActionable"], false);
     check_renderer(&aux, r#"(() => {
         const team = document.querySelector('.aux-activity[data-phase=ChampSelect] .mini-team');
@@ -880,7 +973,13 @@ pub(super) async fn check(app: &AppHandle) {
             document.querySelector('.bench [data-champion-id="22"]')?.getAttribute('aria-disabled') === 'true';
     })()"#, "second-draft card stage shows five roster slots, decoded champions and spells in the original Mini", || {}).await;
     assert_color_portrait(&aux, ".mini-team-champion[data-champion-id='55'] img").await;
-    assert_forged_swap_blocked(&aux, &server, 22, "the early team strip cannot authorize a bench swap").await;
+    assert_forged_swap_blocked(
+        &aux,
+        &server,
+        22,
+        "the early team strip cannot authorize a bench swap",
+    )
+    .await;
     println!("HKSLGT_CONSECUTIVE_KIWI_OPENING_TEAM: five slots fit the Mini; four ally portraits and ten spells decoded before self picked");
 
     let mut portraits = (55, 136);
@@ -890,7 +989,7 @@ pub(super) async fn check(app: &AppHandle) {
         &aux,
         kiwi_flow("ChampSelect", FIRST_GAME),
         &mut portraits,
-        "known retired first game still returned by gameflow",
+        "retired first game still returned after an intervening incomplete in-game sample",
     )
     .await;
     let alias = swap_in_second_draft(
@@ -1027,6 +1126,43 @@ pub(super) async fn check(app: &AppHandle) {
         "the agreeing second game enables eligible actions",
     )
     .await;
+
+    let stale_flow = kiwi_flow("ChampSelect", FIRST_GAME);
+    sample(
+        app,
+        &client,
+        "ChampSelect",
+        late_second_draft(stale_flow.clone(), champion, bench),
+    )
+    .await;
+    second_draft_portraits(
+        &aux,
+        champion,
+        bench,
+        true,
+        "confirmed second draft before its queue metadata drops",
+    )
+    .await;
+    let mut queue_gap = late_second_draft(stale_flow, champion, bench);
+    queue_gap.selection.as_mut().unwrap()["queueId"] = Value::Null;
+    sample(app, &client, "ChampSelect", queue_gap).await;
+    second_draft_portraits(
+        &aux,
+        champion,
+        bench,
+        false,
+        "known second draft without its queue stays visible and read-only despite stale gameflow",
+    )
+    .await;
+    late_second_draft_team(
+        &aux,
+        champion,
+        "team portraits during the second draft's queue gap",
+    )
+    .await;
+    assert_forged_swap_blocked(&aux, &server, bench, "the second draft's queue is missing").await;
+    assert_eq!(aux.hwnd().unwrap(), hwnd);
+
     next["queueId"] = Value::Null;
     sample(
         app,

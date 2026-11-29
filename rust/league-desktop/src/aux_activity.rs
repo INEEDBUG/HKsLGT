@@ -105,6 +105,8 @@ pub(crate) struct AuxView {
     pub(crate) local_player_cell_id: Option<i64>,
     pub(crate) local_actions: Vec<LocalDraftAction>,
     pub(crate) selection_actionable: bool,
+    #[serde(skip)]
+    pub(crate) numbered_draft_confirmed: bool,
     pub(crate) pickable_champion_ids: Option<Vec<u32>>,
     pub(crate) subset_champion_ids: Option<Vec<u32>>,
     pub(crate) allow_subset_champion_picks: bool,
@@ -406,6 +408,7 @@ impl AuxActivity {
             local_player_cell_id: None,
             local_actions: Vec::new(),
             selection_actionable: false,
+            numbered_draft_confirmed: false,
             pickable_champion_ids: None,
             subset_champion_ids: None,
             allow_subset_champion_picks: false,
@@ -471,6 +474,8 @@ impl AuxActivity {
                 && cell.is_some()
                 && cell == roster_cell
                 && observed.current_champion.is_none_or(|id| normalize_champion(id) == roster_pick);
+            view.numbered_draft_confirmed =
+                view.selection_actionable && select_game.is_some() && select_game == flow_game;
             view.allow_subset_champion_picks = select["allowSubsetChampionPicks"] == true;
             view.allow_rerolling = select["allowRerolling"] == true;
             view.rerolls_remaining = select["rerollsRemaining"]
@@ -692,9 +697,7 @@ fn retired_flow_can_be_ignored(
     let Some(current_game_id) = positive_id(&select["gameId"]) else {
         return false;
     };
-    let Some(queue_id) = positive_id(&select["queueId"]).filter(|id| AramMode::from_queue_id(*id).is_some()) else {
-        return false;
-    };
+    let queue_id = positive_id(&select["queueId"]);
     let Some(player) = signed_in else {
         return false;
     };
@@ -737,6 +740,13 @@ fn retired_flow_can_be_ignored(
 
     let old_id = flow.game_data.as_ref().and_then(|data| data.game_id);
     let exact_retired_id = old_id.filter(|&id| id > 0) == Some(retired_game_id);
+    match queue_id {
+        Some(id) if AramMode::from_queue_id(id).is_some() => {}
+        // Only a verified old game can be discarded without a new queue ID.
+        // The owned live bench can be shown while the write gate stays closed.
+        None if exact_retired_id && select["benchEnabled"] == true => {}
+        _ => return false,
+    }
     let old_matches_retired = if old_id.is_some_and(|id| id > 0) {
         exact_retired_id
     } else {
@@ -751,7 +761,7 @@ fn retired_flow_can_be_ignored(
     old_matches_retired
         && flow.game_data.as_ref().is_none_or(|data| data.is_custom_game != Some(true))
         && (old_queue_raw.is_none() || old_queue.is_some())
-        && old_queue.is_none_or(|queue| exact_retired_id || queue == queue_id)
+        && old_queue.is_none_or(|queue| exact_retired_id || Some(queue) == queue_id)
         && QueueIdentity::from_lcu(old_queue, flow.aux_game_mode()) != QueueIdentity::Other
 }
 
@@ -1335,6 +1345,7 @@ mod tests {
                 panic!("expected fresh second-game projection");
             };
             assert_eq!(projected.game_id, Some(8522));
+            assert!(!projected.numbered_draft_confirmed);
             let data = json!(projected);
             assert_eq!(data["gameMode"], "KIWI");
             assert_eq!(data["championId"], 55);
@@ -1348,6 +1359,7 @@ mod tests {
         let current = current.view().unwrap();
         assert_eq!(current.game_mode, Some(AramMode::Kiwi));
         assert!(current.selection_actionable);
+        assert!(current.numbered_draft_confirmed);
         let contradictory_zero_id = json!({
             "phase":"EndOfGame","gameData":{"gameId":0,"queue":{"id":450,"gameMode":"ARAM"}}
         });
@@ -1401,6 +1413,42 @@ mod tests {
                 ..Default::default()
             },
         ).view().is_none());
+    }
+
+    #[test]
+    fn an_owned_second_draft_can_show_its_bench_while_the_queue_is_missing() {
+        let stale_flow: GameflowSession = serde_json::from_value(json!({
+            "phase":"ChampSelect","gameData":{"gameId":8521,"queue":{"id":2400,"gameMode":"KIWI"}}
+        })).unwrap();
+        let selection = json!({
+            "gameId":8522,"localPlayerCellId":0,"benchEnabled":true,
+            "myTeam":[{"cellId":0,"puuid":"owner","championId":77,"spell1Id":4,"spell2Id":32}],
+            "benchChampions":[{"championId":55}],
+            "timer":{"phase":"FINALIZATION","isInfinite":false,"adjustedTimeLeftInPhase":3000}
+        });
+        let observe = |selection: &Value, old_game| AuxActivity::project_observed(
+            "ChampSelect", Some(&stale_flow), None, None,
+            AuxSelectionObservation {
+                session: Some(selection), current_champion: Some(77), player: Some("owner"),
+                retired_game_id: old_game, ..Default::default()
+            },
+        );
+        let data = view(observe(&selection, Some(8521)));
+        assert_eq!(data["phase"], "ChampSelect");
+        assert_eq!(data["championId"], 77);
+        assert_eq!(data["bench"], json!([55]));
+        assert_eq!(data["team"][0]["spells"], json!([4,32]));
+        assert_eq!(data["selectionActionable"], false);
+
+        assert!(observe(&selection, None).view().is_none());
+        for (field, value) in [
+            ("gameId", Value::Null), ("gameId", json!(8521)),
+            ("queueId", json!(420)), ("benchEnabled", json!(false)),
+        ] {
+            let mut invalid = selection.clone();
+            invalid[field] = value;
+            assert!(observe(&invalid, Some(8521)).view().is_none(), "{field}");
+        }
     }
 
     #[test]

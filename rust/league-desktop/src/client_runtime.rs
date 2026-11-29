@@ -67,10 +67,58 @@ struct ActiveClient {
     shard: Option<PlayerSearchShard>,
 }
 
-struct RetiredDraft {
+struct DraftIdentity {
     instance: ClientInstance,
     player: String,
     game_id: u64,
+}
+
+#[derive(Default)]
+struct DraftRetirement {
+    last_open: Option<DraftIdentity>,
+    retired: Option<DraftIdentity>,
+}
+
+impl DraftRetirement {
+    fn observe_open(&mut self, active: &ActiveClient) {
+        let Some(view) = active.aux_activity.view().filter(|view| {
+            view.phase == AuxPhase::ChampSelect
+                && view.game_mode.is_some()
+                && view.local_player_cell_id.is_some()
+        }) else {
+            return;
+        };
+        let player = known_puuid(active.summoner["puuid"].as_str());
+        if let Some((game_id, player)) = view.game_id.zip(player)
+            .filter(|&(_, player)| view.selection_player.as_deref() == Some(player))
+        {
+            if let Some(previous) = self.last_open.as_ref() {
+                if previous.game_id == game_id || !view.numbered_draft_confirmed {
+                    return;
+                }
+                // Two agreeing current endpoints identify a new draft for the
+                // same player even when the previous terminal sample was missed.
+                self.retired = self.last_open.take();
+            }
+            // The first exit read can clear the view before gameflow confirms
+            // the exit. Keep only the identity until the endpoints catch up.
+            self.last_open = Some(DraftIdentity {
+                instance: active.instance,
+                player: player.to_owned(),
+                game_id,
+            });
+        }
+    }
+
+    fn retain_owner(&mut self, instance: ClientInstance, player: Option<&str>) {
+        for draft in [&mut self.last_open, &mut self.retired] {
+            if draft.as_ref().is_some_and(|draft| {
+                draft.instance != instance || player.is_some_and(|player| draft.player != player)
+            }) {
+                *draft = None;
+            }
+        }
+    }
 }
 
 #[derive(Default, PartialEq)]
@@ -424,7 +472,7 @@ struct RuntimeState {
     game_data: Map<String, Value>,
     art_client: Option<Arc<LocalClient>>,
     confirmed_draft_mode: Option<(ClientInstance, ConfirmedDraftMode)>,
-    retired_draft: Option<RetiredDraft>,
+    draft_retirement: DraftRetirement,
     history_access: Option<HistoryAccess>,
     opgg_checked_at: Option<Instant>,
 }
@@ -451,7 +499,7 @@ pub(crate) fn empty_game_data() -> Value {
 
 impl RuntimeState {
     fn retired_game_id(&self, instance: ClientInstance, player: Option<&str>) -> Option<u64> {
-        self.retired_draft.as_ref()
+        self.draft_retirement.retired.as_ref()
             .filter(|retired| retired.instance == instance && Some(retired.player.as_str()) == player)
             .map(|retired| retired.game_id)
     }
@@ -536,6 +584,9 @@ impl RuntimeState {
         self.post_game.observe(&snapshot, Instant::now());
         if self.snapshot.selection_owner() != snapshot.selection_owner() {
             self.aram.reset();
+        }
+        if let Some(active) = snapshot.active.as_ref() {
+            self.draft_retirement.observe_open(active);
         }
         let previous_mode = self.confirmed_draft_mode.take();
         self.confirmed_draft_mode = snapshot.active.as_ref().and_then(|active| {
@@ -1622,7 +1673,7 @@ impl ClientRuntime {
         state.manually_disconnected = selection.is_none();
         state.art_client = None;
         state.confirmed_draft_mode = None;
-        state.retired_draft = None;
+        state.draft_retirement = DraftRetirement::default();
         state.history_access = None;
         state.aram_paused = false;
         state.aram.reset();
@@ -1754,43 +1805,14 @@ impl ClientRuntime {
         if state.generation != generation {
             return;
         }
-        if !matches!(
-            phase,
-            "None" | "Lobby" | "Matchmaking" | "ReadyCheck" | "GameStart"
-                | "InProgress" | "Reconnect" | "WaitingForStats" | "PreEndOfGame"
-                | "EndOfGame" | "TerminatedInError"
-        ) {
-            return;
-        }
-        let Some(retired) = state.snapshot.active.as_ref().and_then(|active| {
-            if active.instance != instance {
-                return None;
-            }
-            let view = active.aux_activity.view()?;
-            if view.phase != AuxPhase::ChampSelect || view.game_mode.is_none() {
-                return None;
-            }
-            let player = active.summoner["puuid"].as_str()?;
-            if player.is_empty()
-                || player == "00000000-0000-0000-0000-000000000000"
-                || view.selection_player.as_deref() != Some(player)
-            {
-                return None;
-            }
-            Some(RetiredDraft {
-                instance,
-                player: player.to_owned(),
-                game_id: view.game_id.filter(|&id| id > 0)?,
-            })
+        let Some(draft) = state.draft_retirement.last_open.as_ref().filter(|draft| {
+            draft.instance == instance && player == Some(draft.player.as_str())
         }) else {
             return;
         };
-        if player != Some(retired.player.as_str())
-            || !draft_exit_is_confirmed(phase, &retired, flow, reads, activity)
-        {
-            return;
+        if draft_exit_is_confirmed(phase, draft, flow, reads, activity) {
+            state.draft_retirement.retired = state.draft_retirement.last_open.take();
         }
-        state.retired_draft = Some(retired);
     }
 
     async fn sample(
@@ -1913,16 +1935,9 @@ impl ClientRuntime {
         let live_selection = selection.as_ref().filter(|_| !presentation_only);
         let player = summoner.as_ref().map(|player| player.puuid.as_str());
         let (previous_game_mode, draft_mode_conflicted, retired_game_id) = if demand.aux {
-            let mut state = self.state.lock().ok();
+            let mut state = self.state.lock().ok().filter(|state| state.generation == generation);
             if let Some(state) = state.as_deref_mut() {
-                if state.generation == generation
-                    && state.retired_draft.as_ref().is_some_and(|retired| {
-                        retired.instance != client.instance
-                            || player.is_some_and(|player| retired.player.as_str() != player)
-                    })
-                {
-                    state.retired_draft = None;
-                }
+                state.draft_retirement.retain_owner(client.instance, player);
             }
             let retired_game_id = state.as_ref()
                 .and_then(|state| state.retired_game_id(client.instance, player));
@@ -2425,7 +2440,7 @@ impl ClientRuntime {
 
 fn draft_exit_is_confirmed(
     phase: &str,
-    retired: &RetiredDraft,
+    retired: &DraftIdentity,
     flow: Option<&GameflowSession>,
     reads: Option<&RoomReads>,
     activity: Option<&AuxActivity>,
@@ -2774,8 +2789,49 @@ mod companion_tests {
     use serde_json::json;
 
     #[test]
+    fn a_confirmed_numbered_draft_can_retire_one_with_a_missing_exit_sample() {
+        let instance = ClientInstance { pid: 42, created_at: 1 };
+        let current = |game_id| {
+            let flow = json!({
+                "phase":"ChampSelect","gameData":{"gameId":game_id,"queue":{"id":2400,"gameMode":"KIWI"}}
+            });
+            let selection = json!({
+                "gameId":game_id,"queueId":2400,"localPlayerCellId":0,
+                "myTeam":[{"cellId":0,"puuid":"owner","championId":55}],
+                "timer":{"phase":"FINALIZATION","adjustedTimeLeftInPhase":3000}
+            });
+            ActiveClient {
+                instance,
+                phase: "ChampSelect".to_owned(),
+                session: flow.clone(),
+                summoner: json!({"puuid":"owner"}),
+                companions: CompanionTargets::default(),
+                aux_activity: AuxActivity::project_observed(
+                    "ChampSelect", Some(&serde_json::from_value(flow).unwrap()), None, None,
+                    AuxSelectionObservation {
+                        session: Some(&selection), player: Some("owner"), current_champion: Some(55),
+                        ..Default::default()
+                    },
+                ),
+                draft_mode_conflicted: false,
+                room: None,
+                room_unconfirmed: false,
+                shard: None,
+            }
+        };
+        let mut retirement = DraftRetirement::default();
+        retirement.observe_open(&current(8521));
+        retirement.observe_open(&current(8522));
+        assert_eq!(retirement.last_open.as_ref().map(|draft| draft.game_id), Some(8522));
+        assert_eq!(retirement.retired.as_ref().map(|draft| draft.game_id), Some(8521));
+        retirement.retain_owner(instance, Some("another-account"));
+        assert!(retirement.last_open.is_none());
+        assert!(retirement.retired.is_none());
+    }
+
+    #[test]
     fn lagged_readycheck_and_search_cannot_retire_a_confirmed_live_draft() {
-        let retired = RetiredDraft {
+        let retired = DraftIdentity {
             instance: ClientInstance {
                 pid: 42,
                 created_at: 1,
