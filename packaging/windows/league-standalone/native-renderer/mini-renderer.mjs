@@ -94,7 +94,7 @@ const resources = useGameResourceProvider()`]
     ['v-if="combinedChampions && gameMode"', 'v-if="combinedChampions || lcs.champSelect.currentChampion"'],
     ['<NDivider vertical />', '<NDivider v-if="combinedChampions" vertical />'],
     [scopedClient[0], `import { useNativeAuxClient, useNativeAuxActivity, useNativeAramBalance } from '${MINI_ACTIVITY_MODULE}'`],
-    ['const lcs = useLeagueClientStore()', 'const lcs = useNativeAuxClient()\nconst { view, pending, selectionBlocked, run } = useNativeAuxActivity()\nuseNativeAramBalance()'],
+    ['const lcs = useLeagueClientStore()', 'const lcs = useNativeAuxClient()\nconst { view, pending, selectionBlocked, run } = useNativeAuxActivity()\nconst cardBlocked = computed(() => lcs.champSelect.currentChampion ? selectionBlocked.value : view.value?.firstPickActionId == null)\nuseNativeAramBalance()'],
     ["import { LeagueClientRenderer } from '@renderer-shared/shards/league-client'\n", ''],
     ['const lc = useInstance(LeagueClientRenderer)\n', ''],
     ['class="size-9 cursor-default rounded-full', 'class="current-champion size-9 cursor-default rounded-full'],
@@ -106,7 +106,7 @@ const resources = useGameResourceProvider()`]
     ['            :title="\n              t(\'auxWindow.championBench.reroll\'', '            data-action="reroll"\n            :title="\n              t(\'auxWindow.championBench.reroll\''],
     ['            :title="\n              t(\'auxWindow.championBench.charity\'', '            data-action="charity-reroll"\n            :title="\n              t(\'auxWindow.championBench.charity\''],
     [`                  'cursor-not-allowed grayscale-[0.8]':
-                    !isChampionSwappable(c.championId) || !canUseBench`, `                  'cursor-not-allowed': pending || selectionBlocked || !canUseBench || !isChampionSwappable(c.championId),
+                    !isChampionSwappable(c.championId) || !canUseBench`, `                  'cursor-not-allowed': pending || cardBlocked || !canUseBench || !isChampionSwappable(c.championId),
                   'grayscale-[0.8]':
                     (view?.pickableChampionIds != null && !isChampionSwappable(c.championId)) ||
                     (view?.timerPhase && !canUseBench)`],
@@ -115,15 +115,26 @@ const resources = useGameResourceProvider()`]
               @click.right="handleBenchSwapOrPick(c.championId, false)"`, `              :champion-id="c.championId"
               :data-champion-id="c.championId"
               :aria-label="lcs.gameData.championName(c.championId)"
-              :aria-disabled="pending || selectionBlocked || !canUseBench || !isChampionSwappable(c.championId)"
-              :tabindex="!pending && !selectionBlocked && canUseBench && isChampionSwappable(c.championId) ? 0 : -1"
+              :aria-disabled="pending || cardBlocked || !canUseBench || !isChampionSwappable(c.championId)"
+              :tabindex="!pending && !cardBlocked && canUseBench && isChampionSwappable(c.championId) ? 0 : -1"
               role="button"
               @click="() => handleBenchSwapOrPick(c.championId)"
               @keydown.enter.prevent="handleBenchSwapOrPick(c.championId)"
               @keydown.space.prevent="handleBenchSwapOrPick(c.championId)"
               @contextmenu.prevent="handleBenchSwapOrPick(c.championId, false)"`],
-    ['  if (!isChampionSwappable(championId)) {', '  if (!canUseBench.value || !isChampionSwappable(championId)) {'],
-    ["        await lc.api.champSelect.pickOrBan(championId, complete, 'pick', firstPickAction.id)", "        await run('chooseChampion', championId, complete)"],
+    ['  if (!isChampionSwappable(championId)) {', '  if (pending.value || cardBlocked.value || !canUseBench.value || !isChampionSwappable(championId)) {'],
+    [`      const firstPickAction = lcs.champSelect
+        .session!.actions.flat()
+        .find(
+          (a) =>
+            a.type === 'pick' &&
+            !a.completed &&
+            a.actorCellId === lcs.champSelect.session!.localPlayerCellId
+        )
+
+      if (firstPickAction) {
+        await lc.api.champSelect.pickOrBan(championId, complete, 'pick', firstPickAction.id)
+      }`, "      await run('chooseChampion', championId, complete)"],
     ['      await lc.api.champSelect.benchSwap(championId)', "      await run('swapBenchChampion', championId)"],
     [`    const prevId = lcs.champSelect.currentChampion
 

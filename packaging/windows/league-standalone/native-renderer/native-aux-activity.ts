@@ -58,6 +58,7 @@ interface AuxView {
   timerPhase?: string
   localActions?: LocalAction[]
   selectionActionable?: boolean
+  firstPickActionId?: number | null
   localPlayerCellId?: number
   rerollsRemaining?: number
   allowRerolling?: boolean
@@ -87,8 +88,10 @@ export function provideNativeAuxActivity() {
     }
   })
 
-  async function withFeedback(action: () => Promise<unknown>) {
-    if (!view.value || pending.value || selectionBlocked.value) return false
+  async function withFeedback(action: () => Promise<unknown>, firstCard = false) {
+    const current = view.value
+    if (!current || pending.value) return false
+    if (firstCard ? current.firstPickActionId == null : selectionBlocked.value) return false
     pending.value = true
     try {
       await action()
@@ -113,7 +116,7 @@ export function provideNativeAuxActivity() {
         const notice = chinese.value ? '已重随，未换回原英雄。' : 'Rerolled. The original champion was not recovered.'
         message.warning(result.swapReason ? `${notice} ${result.swapReason}` : notice)
       }
-    })
+    }, action === 'chooseChampion')
   }
 
   const activity = { view, pending, selectionBlocked, chinese, run, withFeedback }

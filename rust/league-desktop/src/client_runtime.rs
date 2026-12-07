@@ -9,8 +9,8 @@ use crate::{
     },
     lcu::{
         aux_activity::{
-            self, AuxActivity, AuxPhase, AuxSelectionExtras, AuxSelectionObservation, AuxView,
-            ConfirmedDraftMode,
+            self, AuxActivity, AuxPhase, AuxSelectionAccess, AuxSelectionExtras,
+            AuxSelectionObservation, AuxView, ConfirmedDraftMode,
         },
         game_art::{GameArt, GameArtPath},
         game_data::GameDataEndpoint,
@@ -250,6 +250,7 @@ struct FreshAuxSelection {
     generation: u64,
     original: AuxView,
     current: AuxView,
+    access: AuxSelectionAccess,
     standard_game_confirmed: bool,
     selection: Value,
     extras: AuxSelectionExtras,
@@ -504,6 +505,28 @@ impl RuntimeState {
             .map(|retired| retired.game_id)
     }
 
+    fn draft_mode_context(
+        &self,
+        instance: ClientInstance,
+        player: Option<&str>,
+        flow: Option<&GameflowSession>,
+        selection: Option<&Value>,
+        ready_round: u64,
+    ) -> (Option<AramMode>, Option<AramMode>, bool) {
+        let Some((_, mode)) = self.confirmed_draft_mode.as_ref()
+            .filter(|(owner, _)| *owner == instance)
+        else {
+            return (None, None, false);
+        };
+        if !mode.agrees_with_observation(player, flow, selection) {
+            return (None, None, true);
+        }
+        let previous = selection
+            .filter(|draft| draft["queueId"].as_u64().unwrap_or(0) == 0)
+            .and_then(|draft| mode.mode_for_same_game(player, draft));
+        (previous, mode.mode_for_opening(player, ready_round), false)
+    }
+
     fn publish_room(&mut self, app: &AppHandle) {
         publish_live_fields(
             app,
@@ -549,11 +572,12 @@ impl RuntimeState {
         generation: u64,
         instance: ClientInstance,
         expected: &AuxView,
+        access: AuxSelectionAccess,
     ) -> Option<u64> {
         let active_matches = self.snapshot.active.as_ref().is_some_and(|active| {
             active.instance == instance
                 && active.aux_activity.view().is_some_and(|view| {
-                    view.confirms_selection(expected)
+                    view.confirms_selection(expected, access)
                 })
         });
         if self.generation != generation || !active_matches {
@@ -1101,9 +1125,6 @@ impl ClientRuntime {
             .view()
             .cloned()
             .ok_or("当前客户端没有可操作的大乱斗状态。")?;
-        if view.phase == AuxPhase::ChampSelect && !view.selection_actionable {
-            return Err("仍在确认当前选人状态，请稍后再试。".into());
-        }
         let client = state
             .art_client
             .as_ref()
@@ -1118,7 +1139,13 @@ impl ClientRuntime {
         client: &LocalClient,
         generation: u64,
         expected: &AuxView,
+        access: AuxSelectionAccess,
     ) -> bool {
+        if access == AuxSelectionAccess::FirstCard
+            && self.ready_round(client.instance).number != expected.ready_round
+        {
+            return false;
+        }
         self.state.lock().is_ok_and(|state| {
             state.generation == generation
                 && state
@@ -1128,7 +1155,7 @@ impl ClientRuntime {
                 && state.snapshot.active.as_ref().is_some_and(|active| {
                     active.instance == client.instance
                         && active.aux_activity.view().is_some_and(|view| {
-                            view.confirms_selection(expected)
+                            view.confirms_selection(expected, access)
                         })
                 })
         })
@@ -1162,10 +1189,15 @@ impl ClientRuntime {
         client: Arc<LocalClient>,
         generation: u64,
         original: AuxView,
+        access: AuxSelectionAccess,
     ) -> Result<FreshAuxSelection, String> {
         if original.phase != AuxPhase::ChampSelect {
             return Err("当前不在大乱斗英雄选择阶段。".into());
         }
+        if !original.allows_selection(access) {
+            return Err("仍在确认当前选人状态，请稍后再试。".into());
+        }
+        let ready_round = self.ready_round(client.instance).number;
         let target = client.target().map_err(|_| "客户端已断开，请重新连接。")?;
         let phase =
             tokio::time::timeout(Duration::from_secs(2), self.transport.read_phase(&target))
@@ -1210,8 +1242,14 @@ impl ClientRuntime {
             .read_aux_selection_extras(&target, &selection)
             .await
             .unwrap_or_default();
-        let retired_game_id = self.state.lock().map_err(|_| "客户端状态不可用。")?
-            .retired_game_id(client.instance, Some(&player.puuid));
+        let (previous_game_mode, accepted_ready_mode, retired_game_id) = {
+            let state = self.state.lock().map_err(|_| "客户端状态不可用。")?;
+            let player = Some(player.puuid.as_str());
+            let (previous, accepted, _) = state.draft_mode_context(
+                client.instance, player, flow.as_ref(), Some(&selection), ready_round,
+            );
+            (previous, accepted, state.retired_game_id(client.instance, player))
+        };
         let activity = AuxActivity::project_observed(
             "ChampSelect",
             flow.as_ref(),
@@ -1222,6 +1260,9 @@ impl ClientRuntime {
                 extras: Some(&extras),
                 current_champion,
                 player: Some(&player.puuid),
+                previous_game_mode,
+                accepted_ready_mode,
+                ready_round,
                 retired_game_id,
                 ..Default::default()
             },
@@ -1230,10 +1271,10 @@ impl ClientRuntime {
             .view()
             .cloned()
             .ok_or("当前大乱斗英雄选择状态不可确认，请重试。")?;
-        if !current.confirms_selection(&original) {
+        if !current.confirms_selection(&original, access) {
             return Err("当前对局已变化，请重新查看状态。".into());
         }
-        if !self.aux_snapshot_is_current(&client, generation, &original) {
+        if !self.aux_snapshot_is_current(&client, generation, &original, access) {
             return Err("当前连接或对局状态已变化，请重新查看。".into());
         }
         let standard_game_confirmed = selection["isCustomGame"] == false
@@ -1247,6 +1288,7 @@ impl ClientRuntime {
             generation,
             original,
             current,
+            access,
             standard_game_confirmed,
             selection,
             extras,
@@ -1288,9 +1330,9 @@ impl ClientRuntime {
                 let paused = args[0].as_bool().ok_or("无效的自动选禁暂停状态。")?;
                 let (client, generation, original) = self.aux_snapshot()?;
                 let fresh = self
-                    .fresh_aux_selection(client, generation, original)
+                    .fresh_aux_selection(client, generation, original, AuxSelectionAccess::Controls)
                     .await?;
-                if !self.aux_snapshot_is_current(&fresh.client, fresh.generation, &fresh.original) {
+                if !self.aux_snapshot_is_current(&fresh.client, fresh.generation, &fresh.original, fresh.access) {
                     return Err("当前连接或对局状态已变化，请重新查看。".into());
                 }
                 self.pause_aram(app, paused)
@@ -1302,7 +1344,7 @@ impl ClientRuntime {
                 let complete = args[1].as_bool().ok_or("无效的选人操作。")?;
                 let (client, generation, original) = self.aux_snapshot()?;
                 let fresh = self
-                    .fresh_aux_selection(client, generation, original)
+                    .fresh_aux_selection(client, generation, original, AuxSelectionAccess::FirstCard)
                     .await?;
                 let action = validate_choose_champion(&fresh, champion_id, complete)?;
                 self.apply_aux_selection_action(&fresh, action).await?;
@@ -1311,7 +1353,7 @@ impl ClientRuntime {
                 let champion_id = aux_champion_arg(&args[0])?;
                 let (client, generation, original) = self.aux_snapshot()?;
                 let fresh = self
-                    .fresh_aux_selection(client, generation, original)
+                    .fresh_aux_selection(client, generation, original, AuxSelectionAccess::Controls)
                     .await?;
                 let action = validate_bench_swap(&fresh, champion_id)?;
                 self.apply_aux_selection_action(&fresh, action).await?;
@@ -1319,7 +1361,7 @@ impl ClientRuntime {
             "reroll" if args.is_empty() => {
                 let (client, generation, original) = self.aux_snapshot()?;
                 let fresh = self
-                    .fresh_aux_selection(client, generation, original)
+                    .fresh_aux_selection(client, generation, original, AuxSelectionAccess::Controls)
                     .await?;
                 validate_reroll(&fresh.current)?;
                 self.apply_aux_selection_action(&fresh, AuxChampSelectAction::Reroll)
@@ -1332,7 +1374,7 @@ impl ClientRuntime {
                 let skin_id = aux_skin_arg(&args[0])?;
                 let (client, generation, original) = self.aux_snapshot()?;
                 let fresh = self
-                    .fresh_aux_selection(client, generation, original)
+                    .fresh_aux_selection(client, generation, original, AuxSelectionAccess::Controls)
                     .await?;
                 validate_skin(&fresh, skin_id)?;
                 self.apply_aux_selection_action(
@@ -1344,7 +1386,7 @@ impl ClientRuntime {
             "leaveGame" if args.is_empty() => {
                 let (client, generation, original) = self.aux_snapshot()?;
                 let fresh = self
-                    .fresh_aux_selection(client, generation, original)
+                    .fresh_aux_selection(client, generation, original, AuxSelectionAccess::Controls)
                     .await?;
                 if !fresh.standard_game_confirmed {
                     return Err("无法确认这是普通大乱斗对局，已阻止离开操作。".into());
@@ -1363,6 +1405,11 @@ impl ClientRuntime {
         action: AuxChampSelectAction,
     ) -> Result<u64, String> {
         let _writer = self.selection_writes.lock().await;
+        if fresh.access == AuxSelectionAccess::FirstCard
+            && self.ready_round(fresh.client.instance).number != fresh.original.ready_round
+        {
+            return Err("当前对局已变化，请重新查看状态。".into());
+        }
         let generation =
             {
                 let mut state = self.state.lock().map_err(|_| "客户端状态不可用。")?;
@@ -1376,6 +1423,7 @@ impl ClientRuntime {
                         fresh.generation,
                         fresh.client.instance,
                         &fresh.original,
+                        fresh.access,
                     )
                     .ok_or("当前连接或对局状态已变化，请重新查看。")?
             };
@@ -1394,7 +1442,7 @@ impl ClientRuntime {
     async fn aux_charity_reroll(&self) -> Result<Value, String> {
         let (client, generation, original) = self.aux_snapshot()?;
         let fresh = self
-            .fresh_aux_selection(client, generation, original)
+            .fresh_aux_selection(client, generation, original, AuxSelectionAccess::Controls)
             .await?;
         validate_reroll(&fresh.current)?;
         let held_champion = fresh
@@ -1410,6 +1458,7 @@ impl ClientRuntime {
                 Arc::clone(&fresh.client),
                 generation,
                 fresh.original.clone(),
+                AuxSelectionAccess::Controls,
             )
             .await
         {
@@ -1950,19 +1999,11 @@ impl ClientRuntime {
             }
             let retired_game_id = state.as_ref()
                 .and_then(|state| state.retired_game_id(client.instance, player));
-            let previous = state.as_ref().and_then(|state| {
-                state.confirmed_draft_mode.as_ref()
-                    .filter(|(instance, _)| *instance == client.instance)
-            });
-            previous.map_or((None, None, false, retired_game_id), |(_, mode)| {
-                if !mode.agrees_with_observation(player, flow, selection.as_ref()) {
-                    return (None, None, true, retired_game_id);
-                }
-                let previous_game_mode = selection.as_ref()
-                    .filter(|draft| draft["queueId"].as_u64().unwrap_or(0) == 0)
-                    .and_then(|draft| mode.mode_for_same_game(player, draft));
-                (previous_game_mode, mode.mode_for_opening(player), false, retired_game_id)
-            })
+            let (previous, accepted, conflicted) = state.as_ref().map_or(
+                (None, None, false),
+                |state| state.draft_mode_context(client.instance, player, flow, selection.as_ref(), ready_before.number),
+            );
+            (previous, accepted, conflicted, retired_game_id)
         } else {
             (None, None, false, None)
         };
@@ -2000,6 +2041,11 @@ impl ClientRuntime {
                 previous_game_mode,
                 accepted_ready_mode,
                 ready_verified: reads.ready_verified,
+                ready_round: if raw_phase == "ReadyCheck" {
+                    reads.ready_round
+                } else {
+                    ready_before.number
+                },
                 retired_game_id,
                 presentation_only,
             },
@@ -2598,48 +2644,14 @@ fn validate_choose_champion(
     champion_id: u32,
     complete: bool,
 ) -> Result<AuxChampSelectAction, String> {
-    if fresh.current.champion_id.is_some() {
-        return validate_bench_swap(fresh, champion_id);
-    }
-    if fresh.selection["benchEnabled"] != true
-        || fresh.current.timer_phase.as_deref() != Some("BAN_PICK")
-    {
-        return Err("当前阶段没有可进行的英雄选择操作。".into());
-    }
     require_pickable(fresh, champion_id)?;
-    if !fresh.current.allow_subset_champion_picks && !fresh.current.bench.contains(&champion_id) {
-        return Err("该英雄不属于当前备战席。".into());
-    }
-    let cell = fresh
-        .current
-        .local_player_cell_id
-        .ok_or("无法确认当前玩家的选人位置。")?;
-    let action_id = first_local_pick_action(&fresh.selection, cell)
+    let action_id = fresh.current.first_pick_action_id
         .ok_or("当前没有可操作的英雄选择动作，请稍后重试。")?;
     Ok(AuxChampSelectAction::Pick {
         action_id,
         champion_id,
         complete,
     })
-}
-
-fn first_local_pick_action(selection: &Value, cell: i64) -> Option<u64> {
-    let groups = selection["actions"].as_array()?;
-    let current_group = groups.iter().filter_map(Value::as_array).find(|group| {
-        group
-            .iter()
-            .filter(|action| action.is_object())
-            .any(|action| action["completed"] != true)
-    })?;
-    current_group
-        .iter()
-        .find(|action| {
-            action["actorCellId"].as_i64() == Some(cell)
-                && action["type"] == "pick"
-                && action["completed"] != true
-        })?
-        .get("id")?
-        .as_u64()
 }
 
 fn validate_bench_swap(
@@ -2995,18 +3007,18 @@ mod aux_action_tests {
             [{"id":8,"actorCellId":1,"type":"pick","completed":false}],
             [{"id":0,"actorCellId":0,"type":"pick","completed":false}]
         ]});
-        assert_eq!(first_local_pick_action(&current, 1), Some(8));
-        assert_eq!(first_local_pick_action(&current, 0), None);
+        assert_eq!(aux_activity::first_local_pick_action(&current, 1), Some(8));
+        assert_eq!(aux_activity::first_local_pick_action(&current, 0), None);
 
         let local_turn = json!({"actions":[
             [{"id":0,"actorCellId":0,"type":"pick","completed":false}],
             [{"id":1,"actorCellId":0,"type":"pick","completed":false}]
         ]});
-        assert_eq!(first_local_pick_action(&local_turn, 0), Some(0));
+        assert_eq!(aux_activity::first_local_pick_action(&local_turn, 0), Some(0));
         let completed = json!({"actions":[[
             {"id":0,"actorCellId":0,"type":"pick","completed":true}
         ]]});
-        assert_eq!(first_local_pick_action(&completed, 0), None);
+        assert_eq!(aux_activity::first_local_pick_action(&completed, 0), None);
     }
 
     #[test]
@@ -3069,13 +3081,13 @@ mod aux_action_tests {
 
         assert!(state.scheduled_selection_generation_is_current(7));
         assert_eq!(
-            state.claim_manual_aux_selection(7, instance, &expected),
+            state.claim_manual_aux_selection(7, instance, &expected, AuxSelectionAccess::Controls),
             Some(8)
         );
         assert!(!state.scheduled_selection_generation_is_current(7));
         assert!(state.scheduled_selection_generation_is_current(8));
         assert_eq!(
-            state.claim_manual_aux_selection(7, instance, &expected),
+            state.claim_manual_aux_selection(7, instance, &expected, AuxSelectionAccess::Controls),
             None
         );
     }

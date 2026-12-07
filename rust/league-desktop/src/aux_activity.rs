@@ -28,6 +28,7 @@ pub(crate) struct AuxSelectionObservation<'a> {
     pub(crate) previous_game_mode: Option<AramMode>,
     pub(crate) accepted_ready_mode: Option<AramMode>,
     pub(crate) ready_verified: bool,
+    pub(crate) ready_round: u64,
     pub(crate) retired_game_id: Option<u64>,
     pub(crate) presentation_only: bool,
 }
@@ -77,6 +78,12 @@ pub(crate) enum AuxActivity {
     Active(AuxView),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AuxSelectionAccess {
+    Controls,
+    FirstCard,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AuxView {
@@ -109,6 +116,9 @@ pub(crate) struct AuxView {
     pub(crate) local_player_cell_id: Option<i64>,
     pub(crate) local_actions: Vec<LocalDraftAction>,
     pub(crate) selection_actionable: bool,
+    pub(crate) first_pick_action_id: Option<u64>,
+    #[serde(skip)]
+    pub(crate) ready_round: u64,
     #[serde(skip)]
     pub(crate) numbered_draft_confirmed: bool,
     pub(crate) pickable_champion_ids: Option<Vec<u32>>,
@@ -126,6 +136,7 @@ pub(crate) struct AuxView {
 /// actions always come from the current ChampSelect sample.
 pub(crate) struct ConfirmedDraftMode {
     game_id: Option<u64>,
+    ready_round: u64,
     player: String,
     pub(crate) mode: AramMode,
     pub(crate) from_accepted_ready: bool,
@@ -173,8 +184,11 @@ impl ConfirmedDraftMode {
             .then_some(self.mode)
     }
 
-    pub(crate) fn mode_for_opening(&self, player: Option<&str>) -> Option<AramMode> {
-        (self.from_accepted_ready && player == Some(self.player.as_str())).then_some(self.mode)
+    pub(crate) fn mode_for_opening(&self, player: Option<&str>, ready_round: u64) -> Option<AramMode> {
+        (self.from_accepted_ready
+            && self.ready_round == ready_round
+            && player == Some(self.player.as_str()))
+        .then_some(self.mode)
     }
 }
 
@@ -256,7 +270,7 @@ impl AuxActivity {
                     && flow.is_none_or(|flow| opening_metadata_matches(draft, flow))
             });
         // Initial KIWI cards can arrive before either endpoint assigns a game ID.
-        // A lagging ReadyCheck can still identify the queue for the read-only view.
+        // A lagging ReadyCheck can still supply queue evidence for the opening.
         let waiting_for_first_cards = select.is_none()
             && signed_in.is_some() && observed.accepted_ready_mode.is_some();
         let opening = direct_selection && (opening_cards || waiting_for_first_cards);
@@ -456,6 +470,8 @@ impl AuxActivity {
             local_player_cell_id: None,
             local_actions: Vec::new(),
             selection_actionable: false,
+            first_pick_action_id: None,
+            ready_round: observed.ready_round,
             numbered_draft_confirmed: false,
             pickable_champion_ids: None,
             subset_champion_ids: None,
@@ -561,8 +577,29 @@ impl AuxActivity {
                         .collect();
                 }
             }
-            // Preserve the prior display projection when old or partial LCU
-            // samples omit benchEnabled; mutations still require explicit true.
+            // The opening action belongs to the live draft even if gameflow is
+            // still on ReadyCheck. Its proof does not unlock the other controls.
+            let confirmed_opening_queue = synchronized
+                || (opening_ready_handoff && select_game.is_some() && select_game == flow_game
+                    && queue_alias_confirmed && queue.and_then(AramMode::from_queue_id).is_some())
+                || ((flow_missing || opening_ready_handoff) && row_player == signed_in
+                    && queue_alias_confirmed && draft_queue.and_then(AramMode::from_queue_id).is_some())
+                || ((flow_missing || opening_ready_handoff)
+                    && observed.accepted_ready_mode.is_some_and(|mode| Some(mode) == game_mode));
+            if direct_selection && opening_live_bench && confirmed_opening_queue
+                && game_mode.is_some()
+                && (row_player == signed_in || observed.current_champion == Some(0))
+                && (select["isCustomGame"] == false
+                    || matching_flow.and_then(|flow| flow.game_data.as_ref())
+                        .is_some_and(|data| data.is_custom_game == Some(false)))
+                && view.timer_phase.as_deref() == Some("BAN_PICK")
+                && view.pickable_champion_ids.as_ref().zip(view.subset_champion_ids.as_ref())
+                    .is_some_and(|(pickable, subset)| subset.iter().any(|id| pickable.contains(id)))
+            {
+                view.first_pick_action_id = roster_cell.and_then(|cell| first_local_pick_action(select, cell));
+            }
+
+            // Preserve display when LCU omits benchEnabled. Writes require true.
             if select["benchEnabled"] != false {
                 for hero in select["benchChampions"]
                     .as_array()
@@ -641,20 +678,38 @@ impl AuxView {
         }
         Some(ConfirmedDraftMode {
             game_id: self.game_id,
+            ready_round: self.ready_round,
             player: self.selection_player.clone()?,
             mode,
             from_accepted_ready,
         })
     }
 
-    pub(crate) fn confirms_selection(&self, original: &Self) -> bool {
-        self.selection_actionable
-            && original.selection_actionable
-            && self.game_mode == original.game_mode
-            && self.selection_player == original.selection_player
-            && self.local_player_cell_id == original.local_player_cell_id
-            && original.queue_id.is_none_or(|id| self.queue_id == Some(id))
-            && self.game_id == original.game_id
+    pub(crate) fn allows_selection(&self, access: AuxSelectionAccess) -> bool {
+        match access {
+            AuxSelectionAccess::Controls => self.selection_actionable,
+            AuxSelectionAccess::FirstCard => self.first_pick_action_id.is_some(),
+        }
+    }
+
+    pub(crate) fn confirms_selection(&self, original: &Self, access: AuxSelectionAccess) -> bool {
+        if !self.allows_selection(access)
+            || !original.allows_selection(access)
+            || self.game_mode != original.game_mode
+            || self.selection_player != original.selection_player
+            || self.local_player_cell_id != original.local_player_cell_id
+            || original.queue_id.is_some_and(|id| self.queue_id != Some(id))
+        {
+            return false;
+        }
+        match access {
+            AuxSelectionAccess::Controls => self.game_id == original.game_id,
+            AuxSelectionAccess::FirstCard => {
+                self.first_pick_action_id == original.first_pick_action_id
+                    && self.ready_round == original.ready_round
+                    && original.game_id.is_none_or(|id| self.game_id == Some(id))
+            }
+        }
     }
 }
 
@@ -689,6 +744,23 @@ fn draft_actions(selection: &Value) -> impl Iterator<Item = &Value> {
         .flatten()
         .filter_map(Value::as_array)
         .flatten()
+}
+
+pub(crate) fn first_local_pick_action(selection: &Value, cell: i64) -> Option<u64> {
+    let mut groups = selection["actions"].as_array()?.iter().filter_map(Value::as_array);
+    let in_progress = |action: &Value| action["isInProgress"] == true && action["completed"] == false;
+    let active = groups.clone().find(|group| group.iter().any(in_progress));
+    let group = active.or_else(|| groups.find(|group| {
+        group.iter().any(|action| action["completed"] == false)
+    }))?;
+    let mut local_picks = group.iter().filter(|action| {
+        action["actorCellId"].as_i64() == Some(cell)
+            && action["type"] == "pick"
+            && action["completed"] == false
+            && (active.is_none() || in_progress(action))
+    });
+    let id = local_picks.next()?["id"].as_u64()?;
+    local_picks.next().is_none().then_some(id)
 }
 
 fn local_draft_actions(selection: &Value, cell: i64) -> Vec<LocalDraftAction> {
@@ -1643,7 +1715,8 @@ mod tests {
         ).view().unwrap().confirmed_mode();
         assert!(confirmation(false).is_none());
         let mode = confirmation(true).unwrap();
-        assert_eq!(mode.mode_for_opening(Some("other")), None);
+        assert_eq!(mode.mode_for_opening(Some("other"), 0), None);
+        assert_eq!(mode.mode_for_opening(Some("owner"), 1), None);
 
         let draft = json!({
             "gameId": 0, "queueId": 0, "localPlayerCellId": 0, "allowSubsetChampionPicks": true,
@@ -1652,7 +1725,7 @@ mod tests {
         });
         let sample = |draft: &Value, flow: Option<&GameflowSession>, player| {
             let ready_mode = mode.agrees_with_observation(player, flow, Some(draft))
-                .then(|| mode.mode_for_opening(player)).flatten();
+                .then(|| mode.mode_for_opening(player, 0)).flatten();
             AuxActivity::project_observed("ChampSelect", flow, None, None,
                 AuxSelectionObservation {
                     session: Some(draft),
@@ -1684,6 +1757,65 @@ mod tests {
             conflict[field] = value;
             assert!(sample(&conflict, None, Some("owner")).view().is_none(), "{field}");
         }
+    }
+
+    #[test]
+    fn verified_ready_round_opens_only_the_current_local_cards() {
+        let cards = json!({
+            "gameId": 0, "queueId": 0, "localPlayerCellId": 0, "isCustomGame": false,
+            "benchEnabled": true, "allowSubsetChampionPicks": true,
+            "myTeam": [{"cellId": 0, "puuid": "owner", "championId": 0}],
+            "timer": {"phase": "BAN_PICK", "adjustedTimeLeftInPhase": 10_000},
+            "actions": [
+                [{"id": 61, "actorCellId": 1, "type": "pick", "completed": false, "isInProgress": false}],
+                [{"id": 0, "actorCellId": 0, "type": "pick", "completed": false, "isInProgress": true}]
+            ]
+        });
+        let extras = AuxSelectionExtras {
+            subset_champion_ids: Some(vec![22, 55, 136]),
+            pickable_champion_ids: Some(vec![22, 55, 136]),
+            ..Default::default()
+        };
+        let project = |draft: &Value, game_mode, current_champion, ready_round, presentation_only| {
+            AuxActivity::project_observed(
+                "ChampSelect", None, None, None,
+                AuxSelectionObservation {
+                    session: Some(draft), extras: Some(&extras), current_champion,
+                    player: Some("owner"), accepted_ready_mode: game_mode,
+                    ready_round, presentation_only, ..Default::default()
+                },
+            )
+        };
+        let mode = Some(AramMode::Kiwi);
+        let current = project(&cards, mode, Some(0), 2, false);
+        let current = current.view().unwrap();
+        assert_eq!(current.first_pick_action_id, Some(0));
+        assert!(!current.selection_actionable);
+        assert!(!project(&cards, None, Some(0), 2, false).view().unwrap()
+            .allows_selection(AuxSelectionAccess::FirstCard));
+        let mut with_queue = cards.clone();
+        with_queue["queueId"] = json!(2400);
+        assert_eq!(project(&with_queue, None, Some(0), 2, false).view().unwrap()
+            .first_pick_action_id, Some(0));
+        for partial in [
+            project(&cards, mode, Some(103), 2, false),
+            project(&cards, mode, Some(0), 3, false),
+            project(&cards, mode, Some(0), 2, true),
+        ] {
+            assert!(partial.view().is_none_or(|view| {
+                !view.confirms_selection(current, AuxSelectionAccess::FirstCard)
+            }));
+        }
+        let mut after = cards.clone();
+        after["gameId"] = json!(8522);
+        let numbered = project(&after, mode, Some(0), 2, false);
+        assert!(numbered.view().unwrap().confirms_selection(current, AuxSelectionAccess::FirstCard));
+        after["actions"][1][0]["id"] = json!(1);
+        assert!(!project(&after, mode, Some(0), 2, false).view().unwrap()
+            .confirms_selection(current, AuxSelectionAccess::FirstCard));
+        after["actions"][1][0]["completed"] = json!(true);
+        assert!(!project(&after, mode, Some(0), 2, false).view().unwrap()
+            .allows_selection(AuxSelectionAccess::FirstCard));
     }
 
     #[test]

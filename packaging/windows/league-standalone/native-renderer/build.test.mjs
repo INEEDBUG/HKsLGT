@@ -293,13 +293,18 @@ test('Mini actions wait for current activity, send scoped payloads once and surf
     assert.equal(await activity.run(...action), false)
   }
   assert.deepEqual(calls, [])
-  activity.view.value.selectionActionable = true
+  activity.view.value.firstPickActionId = 0
+  assert.equal(activity.selectionBlocked.value, true)
+  assert.equal(await activity.run('leaveGame'), false)
   const pick = activity.run('chooseChampion', 22, false)
   assert.equal(activity.pending.value, true)
   assert.equal(await activity.run('swapBenchChampion', 103), false)
   resolveCall(null)
   assert.equal(await pick, true)
   assert.equal(activity.pending.value, false)
+  activity.view.value.firstPickActionId = null
+  activity.view.value.selectionActionable = true
+  assert.equal(await activity.run('chooseChampion', 22, true), false)
   fail = true
   assert.equal(await activity.run('selectSkin', 22001), false)
   fail = false
