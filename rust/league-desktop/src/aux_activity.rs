@@ -747,17 +747,12 @@ fn draft_actions(selection: &Value) -> impl Iterator<Item = &Value> {
 }
 
 pub(crate) fn first_local_pick_action(selection: &Value, cell: i64) -> Option<u64> {
-    let mut groups = selection["actions"].as_array()?.iter().filter_map(Value::as_array);
-    let in_progress = |action: &Value| action["isInProgress"] == true && action["completed"] == false;
-    let active = groups.clone().find(|group| group.iter().any(in_progress));
-    let group = active.or_else(|| groups.find(|group| {
-        group.iter().any(|action| action["completed"] == false)
-    }))?;
-    let mut local_picks = group.iter().filter(|action| {
+    // ARAM's opening cards are simultaneous. Another player's active group
+    // can precede the local unfinished pick in the live session.
+    let mut local_picks = draft_actions(selection).filter(|action| {
         action["actorCellId"].as_i64() == Some(cell)
             && action["type"] == "pick"
             && action["completed"] == false
-            && (active.is_none() || in_progress(action))
     });
     let id = local_picks.next()?["id"].as_u64()?;
     local_picks.next().is_none().then_some(id)

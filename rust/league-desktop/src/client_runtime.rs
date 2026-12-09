@@ -3002,23 +3002,24 @@ mod aux_action_tests {
     use super::*;
 
     #[test]
-    fn manual_pick_resolves_only_the_current_local_unfinished_pick_and_keeps_zero_based_ids() {
+    fn first_card_lookup_selects_a_unique_unfinished_local_pick_in_any_group() {
         let current = json!({"actions":[
-            [{"id":8,"actorCellId":1,"type":"pick","completed":false}],
-            [{"id":0,"actorCellId":0,"type":"pick","completed":false}]
+            [{"id":8,"actorCellId":1,"type":"pick","completed":false,"isInProgress":true}],
+            [{"id":0,"actorCellId":0,"type":"pick","completed":false,"isInProgress":false}]
         ]});
         assert_eq!(aux_activity::first_local_pick_action(&current, 1), Some(8));
-        assert_eq!(aux_activity::first_local_pick_action(&current, 0), None);
+        assert_eq!(aux_activity::first_local_pick_action(&current, 0), Some(0));
+        assert_eq!(aux_activity::first_local_pick_action(&current, 2), None);
 
-        let local_turn = json!({"actions":[
+        let mut local = json!({"actions":[
             [{"id":0,"actorCellId":0,"type":"pick","completed":false}],
             [{"id":1,"actorCellId":0,"type":"pick","completed":false}]
         ]});
-        assert_eq!(aux_activity::first_local_pick_action(&local_turn, 0), Some(0));
-        let completed = json!({"actions":[[
-            {"id":0,"actorCellId":0,"type":"pick","completed":true}
-        ]]});
-        assert_eq!(aux_activity::first_local_pick_action(&completed, 0), None);
+        assert_eq!(aux_activity::first_local_pick_action(&local, 0), None);
+        local["actions"][1][0]["type"] = json!("ban");
+        assert_eq!(aux_activity::first_local_pick_action(&local, 0), Some(0));
+        local["actions"][0][0]["completed"] = json!(true);
+        assert_eq!(aux_activity::first_local_pick_action(&local, 0), None);
     }
 
     #[test]

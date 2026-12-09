@@ -44,7 +44,7 @@ impl RoomFixture {
         let first_card = opening
             .is_some_and(|select| select["gameId"] == 0 && select["actions"][0][0]["id"] == 17);
         let second_card = opening.is_some_and(|select| {
-            select["gameId"] == SECOND_GAME && select["actions"][0][0]["id"] == 18
+            select["gameId"] == SECOND_GAME && select["actions"][1][0]["id"] == 18
         });
         Some(match path {
             "/lol-lobby/v2/lobby" => json!({
@@ -82,15 +82,16 @@ impl RoomFixture {
         path: &str,
         body: &[u8],
     ) -> Option<u16> {
-        let (action, game, flow_phase, champion, remaining) = match path {
-            FIRST_CARD_PICK => (17, 0, "ChampSelect", 22, 103),
-            SECOND_CARD_PICK => (18, SECOND_GAME, "ReadyCheck", 55, 136),
+        let (group, action, in_progress, game, flow_phase, champion, remaining) = match path {
+            FIRST_CARD_PICK => (0usize, 17, true, 0, "ChampSelect", 22, 103),
+            SECOND_CARD_PICK => (1usize, 18, false, SECOND_GAME, "ReadyCheck", 55, 136),
             _ => return None,
         };
         let accepted = (|| {
             let flow = draft.gameflow.as_ref()?;
             let select = draft.selection.as_mut()?;
             let payload: Value = serde_json::from_slice(body).ok()?;
+            let local_action = &select["actions"][group][0];
             if payload != json!({"championId":champion,"type":"pick","completed":true})
                 || flow["phase"] != flow_phase
                 || flow["gameData"]["queue"]["id"] != KIWI_QUEUE
@@ -98,19 +99,20 @@ impl RoomFixture {
                 || select["gameId"] != game
                 || select["queueId"] != KIWI_QUEUE
                 || select["timer"]["phase"] != "BAN_PICK"
-                || select["actions"][0][0]["id"] != action
-                || select["actions"][0][0]["type"] != "pick"
-                || select["actions"][0][0]["completed"] != false
-                || select["actions"][0][0]["isInProgress"] != true
-                || select["actions"][0][0]["actorCellId"] != select["localPlayerCellId"]
+                || local_action["id"] != action
+                || local_action["type"] != "pick"
+                || local_action["completed"] != false
+                || local_action["isInProgress"] != in_progress
+                || local_action["actorCellId"] != select["localPlayerCellId"]
+                || select["myTeam"][0]["cellId"] != select["localPlayerCellId"]
                 || select["myTeam"][0]["puuid"] != PLAYER
                 || draft.current_champion != Some(0)
             {
                 return None;
             }
             select["myTeam"][0]["championId"] = json!(champion);
-            select["actions"][0][0]["championId"] = json!(champion);
-            select["actions"][0][0]["completed"] = json!(true);
+            select["actions"][group][0]["championId"] = json!(champion);
+            select["actions"][group][0]["completed"] = json!(true);
             select["timer"]["phase"] = json!("FINALIZATION");
             select["benchChampions"] = json!([{"championId":remaining}]);
             draft.current_champion = Some(champion);
@@ -597,13 +599,19 @@ async fn check_second_opening_pick(
     select["benchChampions"] = json!([]);
     select["timer"] =
         json!({"phase":"BAN_PICK","isInfinite":false,"adjustedTimeLeftInPhase":10_000});
-    select["actions"] = json!([[{
-        "id":18,"type":"pick","actorCellId":0,"championId":0,
+    let ally_action = json!({
+        "id":61,"type":"pick","actorCellId":2,"championId":0,
         "completed":false,"isInProgress":true
-    }]]);
+    });
+    select["actions"] = json!([
+        [ally_action.clone()],
+        [{"id":18,"type":"pick","actorCellId":0,"championId":0,
+          "completed":false,"isInProgress":false}]
+    ]);
     select["myTeam"] = json!([
         {"cellId":0,"puuid":PLAYER,"championId":0,"spell1Id":7,"spell2Id":6},
-        {"cellId":1,"championId":17,"spell1Id":4,"spell2Id":32}
+        {"cellId":1,"championId":17,"spell1Id":4,"spell2Id":32},
+        {"cellId":2,"championId":0,"spell1Id":4,"spell2Id":7}
     ]);
     sample(app, client, "ChampSelect", draft).await;
     let (_, state) = runtime
@@ -628,22 +636,30 @@ async fn check_second_opening_pick(
             }})()"#,
             disabled = !actionable,
         ),
-        "three decoded second-round opening cards while the same game's session reports ReadyCheck",
+        "three decoded second-round cards with a pending local pick after the ally's active group",
         || {},
     )
     .await;
     assert!(
         actionable,
-        "HKSLGT_SECOND_OPENING_PICK_RED: the verified local pick is visible but disabled while the same gameflow session lags at ReadyCheck"
+        "HKSLGT_SECOND_OPENING_PICK_RED: the live local pending pick is visible but disabled behind the ally's active group"
     );
     assert_selection_write_blocked(
-        aux, &server, "chooseChampion", json!([22, true]),
+        aux,
+        &server,
+        "chooseChampion",
+        json!([22, true]),
         "a champion outside the new opening subset cannot be picked",
-    ).await;
+    )
+    .await;
     assert_selection_write_blocked(
-        aux, &server, "leaveGame", json!([]),
+        aux,
+        &server,
+        "leaveGame",
+        json!([]),
         "the first-card proof does not unlock leaving the draft",
-    ).await;
+    )
+    .await;
 
     let before = server.scene.lock().unwrap().writes.len();
     click(aux, r#".bench [data-champion-id="55"]"#).await;
@@ -663,10 +679,10 @@ async fn check_second_opening_pick(
         let draft = scene.partial_kiwi.as_ref().unwrap();
         assert_eq!(draft.gameflow.as_ref(), Some(&lagging_flow));
         assert_eq!(draft.current_champion, Some(55));
-        assert_eq!(
-            draft.selection.as_ref().unwrap()["actions"][0][0]["completed"],
-            true
-        );
+        let actions = &draft.selection.as_ref().unwrap()["actions"];
+        assert_eq!(actions[0][0], ally_action);
+        assert_eq!(actions[1][0]["championId"], 55);
+        assert_eq!(actions[1][0]["completed"], true);
     }
     runtime.sample_fixture(app, client).await;
     second_draft_portraits(
