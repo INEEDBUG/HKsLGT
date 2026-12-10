@@ -17,6 +17,7 @@ const FIRST_GAME: u64 = 8521;
 const SECOND_GAME: u64 = 8522;
 const UNRELATED_GAME: u64 = 8523;
 const REPLACEMENT_GAME: u64 = 8524;
+const LATER_GAMES: [u64; 2] = [8525, 8526];
 const KIWI_QUEUE: u32 = 2400;
 const BENCH_SWAP: &str = "/lol-champ-select/v1/session/bench/swap/";
 const FIRST_CARD_PICK: &str = "/lol-champ-select/v1/session/actions/17";
@@ -127,11 +128,10 @@ impl RoomFixture {
         let accepted = (|| {
             let requested = requested.parse::<u32>().ok()?;
             let selection = draft.selection.as_mut()?;
-            if !matches!(
-                selection["gameId"].as_u64(),
-                Some(SECOND_GAME | REPLACEMENT_GAME)
-            ) || selection["queueId"] != KIWI_QUEUE
-            {
+            let game_allowed = selection["gameId"].as_u64().is_some_and(|id| {
+                matches!(id, SECOND_GAME | REPLACEMENT_GAME) || LATER_GAMES.contains(&id)
+            });
+            if !game_allowed || selection["queueId"] != KIWI_QUEUE {
                 return None;
             }
             let local = &selection["myTeam"][0];
@@ -1190,6 +1190,85 @@ async fn check_replacement_after_dodge(
     println!("HKSLGT_REPLACEMENT_DRAFT_PASS: same Mini, readonly before ID, one verified bench POST after ID and decoded readback");
 }
 
+async fn check_later_drafts_after_dodge(
+    app: &AppHandle,
+    client: &Arc<LocalClient>,
+    aux: &WebviewWindow,
+) {
+    let server = app.state::<MiniClient>();
+    let hwnd = aux.hwnd().unwrap();
+    let runtime = app.state::<ClientRuntime>();
+    let mut previous = SECOND_GAME;
+    let mut finished = REPLACEMENT_GAME;
+    for new_game in LATER_GAMES {
+        let older_flow = kiwi_flow("ChampSelect", previous);
+        let exit = || DraftFixture {
+            gameflow: Some(older_flow.clone()),
+            ..Default::default()
+        };
+        sample(app, client, "InProgress", exit()).await;
+        if finished == REPLACEMENT_GAME {
+            // Searching is verified before the selection endpoint clears. On
+            // the next observation the selection is absent but search is down.
+            sample(
+                app,
+                client,
+                "Matchmaking",
+                DraftFixture {
+                    selection: Some(selection(finished, 55, 136, 2_000)),
+                    current_champion: Some(55),
+                    ..exit()
+                },
+            )
+            .await;
+            server.scene.lock().unwrap().matchmaking_unavailable = true;
+        }
+        sample(app, client, "Matchmaking", exit()).await;
+        server.scene.lock().unwrap().matchmaking_unavailable = false;
+
+        let finished_flow = kiwi_flow("ChampSelect", finished);
+        let later = |flow: &Value, id| DraftFixture {
+            gameflow: Some(flow.clone()),
+            selection: Some(selection(id, 136, 55, 26_000)),
+            current_champion: Some(136),
+            ..Default::default()
+        };
+        for flow in [&older_flow, &finished_flow] {
+            sample(app, client, "ChampSelect", later(flow, 0)).await;
+            let (_, state) = runtime
+                .fields(crate::lcu::aux_activity::NAMESPACE, "state")
+                .unwrap()
+                .unwrap();
+            assert!(
+                state["view"]["gameId"].is_null()
+                    && state["view"]["selectionActionable"] == false,
+                "HKSLGT_SPLIT_REQUEUE: a later board cannot borrow the ended draft's scope"
+            );
+            second_draft_portraits(
+                aux,
+                136,
+                55,
+                false,
+                "later draft shows fresh portraits, regardless of which ended draft gameflow still reports",
+            )
+            .await;
+            assert_forged_swap_blocked(aux, &server, 55, "later draft is still unnumbered").await;
+        }
+        if finished == REPLACEMENT_GAME {
+            println!("HKSLGT_SPLIT_REQUEUE_PASS: searching before draft absence still clears the finished scope");
+        }
+
+        sample(app, client, "ChampSelect", later(&finished_flow, new_game)).await;
+        second_draft_portraits(aux, 136, 55, true, "the later numbered draft has its own bench").await;
+        click_and_read_swap(app, client, aux, &finished_flow, 55, "later draft bench swap").await;
+        second_draft_portraits(aux, 55, 136, true, "later draft reads back the swap").await;
+        assert_eq!(aux.hwnd().unwrap(), hwnd);
+        previous = finished;
+        finished = new_game;
+    }
+    println!("HKSLGT_LATER_DRAFTS_PASS: two later drafts show their own boards and swap once each after confirmation");
+}
+
 pub(super) async fn check(app: &AppHandle) {
     set_preference(app, AUX_WINDOW, "enabled", true);
     set_preference(app, OPGG_WINDOW, "enabled", false);
@@ -1645,15 +1724,16 @@ pub(super) async fn check(app: &AppHandle) {
     assert!(aux.is_visible().unwrap());
     check_automatic_bench_owner(app, &client, &aux, bench, champion).await;
     check_replacement_after_dodge(app, &client, &aux).await;
+    check_later_drafts_after_dodge(app, &client, &aux).await;
 
     next["queueId"] = json!(420);
-    next["gameId"] = json!(REPLACEMENT_GAME);
+    next["gameId"] = json!(LATER_GAMES[1]);
     sample(
         app,
         &client,
         "ChampSelect",
         DraftFixture {
-            gameflow: Some(flow("ChampSelect", REPLACEMENT_GAME, 420, "CLASSIC")),
+            gameflow: Some(flow("ChampSelect", LATER_GAMES[1], 420, "CLASSIC")),
             selection: Some(next),
             current_champion: Some(champion),
             ..Default::default()
@@ -1683,6 +1763,8 @@ pub(super) async fn check(app: &AppHandle) {
             ("POST".to_owned(), format!("{BENCH_SWAP}136")),
             ("POST".to_owned(), format!("{BENCH_SWAP}55")),
             ("POST".to_owned(), format!("{BENCH_SWAP}136")),
+            ("POST".to_owned(), format!("{BENCH_SWAP}55")),
+            ("POST".to_owned(), format!("{BENCH_SWAP}55")),
             ("POST".to_owned(), format!("{BENCH_SWAP}55")),
             ("POST".to_owned(), format!("{BENCH_SWAP}55")),
         ]
@@ -1733,5 +1815,5 @@ pub(super) async fn check(app: &AppHandle) {
         "the actual queue caption did not skip a displayed second: {whole_seconds:?}"
     );
     assert_eq!(aux.hwnd().unwrap(), hwnd);
-    println!("HKSLGT_CONSECUTIVE_KIWI_PASS: same Mini, four manual and one automatic verified bench swaps with decoded client readback, no stale or forged writes; displayed seconds {whole_seconds:?} over {span:.0}ms");
+    println!("HKSLGT_CONSECUTIVE_KIWI_PASS: same Mini, six manual and one automatic verified bench swaps with decoded client readback, no stale or forged writes; displayed seconds {whole_seconds:?} over {span:.0}ms");
 }

@@ -30,6 +30,7 @@ pub(super) struct Scene {
     pub writes: Vec<(String, String)>,
     pub partial_kiwi: Option<super::partial_kiwi_selection_smoke::DraftFixture>,
     pub consecutive_room: Option<super::consecutive_kiwi_smoke::RoomFixture>,
+    pub matchmaking_unavailable: bool,
     pub position_reads: usize,
     pub reject_position_once: bool,
     pub post_game: Option<super::post_game_smoke::PostGameFixture>,
@@ -73,6 +74,7 @@ impl MiniClient {
             writes: vec![],
             partial_kiwi: None,
             consecutive_room: None,
+            matchmaking_unavailable: false,
             position_reads: 0,
             reject_position_once: false,
             post_game: None,
@@ -225,6 +227,11 @@ fn serve(
         && std::mem::take(&mut scene.reject_position_once)
     {
         scene.position_reads += 1;
+        (503, "application/json", vec![])
+    } else if method == "GET"
+        && path == "/lol-matchmaking/v1/search"
+        && scene.matchmaking_unavailable
+    {
         (503, "application/json", vec![])
     } else if method == "GET" {
         match scene.get(path) {

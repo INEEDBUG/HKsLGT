@@ -7,6 +7,7 @@ use serde::{Serialize, Serializer};
 use serde_json::Value;
 
 pub(crate) const NAMESPACE: &str = "aux-activity-main";
+pub(crate) const RETIRED_GAME_LIMIT: usize = 2;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct AuxSelectionExtras {
@@ -29,7 +30,7 @@ pub(crate) struct AuxSelectionObservation<'a> {
     pub(crate) accepted_ready_mode: Option<AramMode>,
     pub(crate) ready_verified: bool,
     pub(crate) ready_round: u64,
-    pub(crate) retired_game_id: Option<u64>,
+    pub(crate) retired_game_ids: [Option<u64>; RETIRED_GAME_LIMIT],
     pub(crate) presentation_only: bool,
 }
 
@@ -276,10 +277,10 @@ impl AuxActivity {
         let opening_ready_handoff = opening && flow.is_some_and(|flow| {
             let ready_game = game_id(flow);
             flow.phase == "ReadyCheck" && compatible_ids(ready_game, select_game)
-                && ready_game.is_none_or(|id| Some(id) != observed.retired_game_id)
+                && ready_game.is_none_or(|id| !observed.retired_game_ids.contains(&Some(id)))
         });
-        let flow_refers_to_retired = observed.retired_game_id.is_some_and(|retired| {
-            flow.is_some_and(|flow| flow_refers_to_retired_game(flow, retired))
+        let flow_refers_to_retired = flow.is_some_and(|flow| {
+            flow_refers_to_retired_game(flow, &observed.retired_game_ids)
         });
         let replaced_retired_flow = !opening_ready_handoff
             && retired_flow_can_be_ignored(phase, flow, select, &observed);
@@ -323,7 +324,7 @@ impl AuxActivity {
         };
         let in_selection = phase == AuxPhase::ChampSelect;
         if in_selection
-            && (select_game.is_some_and(|id| Some(id) == observed.retired_game_id)
+            && (select_game.is_some_and(|id| observed.retired_game_ids.contains(&Some(id)))
                 || (flow_refers_to_retired && !replaced_retired_flow && !opening_ready_handoff))
         {
             return Self::Unconfirmed;
@@ -815,15 +816,16 @@ fn retired_flow_can_be_ignored(
     select: Option<&Value>,
     observed: &AuxSelectionObservation<'_>,
 ) -> bool {
-    let (Some(flow), Some(select), Some(retired_game_id), Some(player)) =
-        (flow, select, observed.retired_game_id, known_puuid(observed.player))
+    let (Some(flow), Some(select), Some(player)) =
+        (flow, select, known_puuid(observed.player))
     else {
         return false;
     };
     let current_game_id = positive_id(&select["gameId"]);
     let queue_id = positive_id(&select["queueId"]);
     if phase != "ChampSelect"
-        || current_game_id == Some(retired_game_id)
+        || observed.retired_game_ids.iter().all(Option::is_none)
+        || current_game_id.is_some_and(|id| observed.retired_game_ids.contains(&Some(id)))
         || !live_draft(select)
         || select["isCustomGame"] == true
         || select["isSpectating"] == true
@@ -859,8 +861,8 @@ fn retired_flow_can_be_ignored(
         return false;
     }
 
-    let old_id = flow.game_data.as_ref().and_then(|data| data.game_id);
-    let exact_retired_id = old_id.filter(|&id| id > 0) == Some(retired_game_id);
+    let old_id = game_id(flow);
+    let exact_retired_id = old_id.is_some_and(|id| observed.retired_game_ids.contains(&Some(id)));
     match queue_id {
         Some(id) if AramMode::from_queue_id(id).is_some() => {}
         // Only a verified old game can be discarded without a new queue ID.
@@ -868,7 +870,7 @@ fn retired_flow_can_be_ignored(
         None if exact_retired_id && select["benchEnabled"] == true => {}
         _ => return false,
     }
-    let old_matches_retired = if old_id.is_some_and(|id| id > 0) {
+    let old_matches_retired = if old_id.is_some() {
         exact_retired_id
     } else {
         matches!(
@@ -886,10 +888,10 @@ fn retired_flow_can_be_ignored(
         && QueueIdentity::from_lcu(old_queue, flow.aux_game_mode()) != QueueIdentity::Other
 }
 
-fn flow_refers_to_retired_game(flow: &GameflowSession, retired_game_id: u64) -> bool {
-    match flow.game_data.as_ref().and_then(|data| data.game_id).filter(|&id| id > 0) {
-        Some(game_id) => game_id == retired_game_id,
-        None => matches!(
+fn flow_refers_to_retired_game(flow: &GameflowSession, retired_game_ids: &[Option<u64>]) -> bool {
+    match game_id(flow) {
+        Some(id) => retired_game_ids.contains(&Some(id)),
+        None => retired_game_ids.iter().any(Option::is_some) && matches!(
             flow.phase.as_str(),
             "None" | "Lobby" | "Matchmaking" | "ReadyCheck" | "GameStart" | "InProgress"
                 | "Reconnect" | "WaitingForStats" | "PreEndOfGame" | "EndOfGame"
@@ -1484,7 +1486,7 @@ mod tests {
                     session: Some(&selection),
                     current_champion,
                     player: Some("owner"),
-                    retired_game_id,
+                    retired_game_ids: [retired_game_id, None],
                     ..Default::default()
                 },
             )
@@ -1536,7 +1538,7 @@ mod tests {
         })).unwrap();
         let room = AuxActivity::project_observed(
             "Lobby", Some(&next_lobby), None, None,
-            AuxSelectionObservation { retired_game_id: Some(8521), ..Default::default() },
+            AuxSelectionObservation { retired_game_ids: [Some(8521), None], ..Default::default() },
         );
         assert_eq!(room.view().map(|view| view.phase), Some(AuxPhase::Lobby));
 
@@ -1552,7 +1554,7 @@ mod tests {
                     session: Some(&stale_selection),
                     current_champion: Some(55),
                     player: Some("owner"),
-                    retired_game_id: Some(8521),
+                    retired_game_ids: [Some(8521), None],
                     ..Default::default()
                 },
             ).view().is_none());
@@ -1565,7 +1567,7 @@ mod tests {
                 session: Some(&non_aram_selection),
                 current_champion: Some(55),
                 player: Some("owner"),
-                retired_game_id: Some(8521),
+                retired_game_ids: [Some(8521), None],
                 ..Default::default()
             },
         ).view().is_none());
@@ -1575,7 +1577,7 @@ mod tests {
                 session: Some(&selection),
                 current_champion: Some(103),
                 player: Some("owner"),
-                retired_game_id: Some(8521),
+                retired_game_ids: [Some(8521), None],
                 ..Default::default()
             },
         ).view().is_none());
@@ -1599,7 +1601,7 @@ mod tests {
                 "ChampSelect", Some(&stale_flow), None, None,
                 AuxSelectionObservation {
                     session: Some(board), player, current_champion, presentation_only,
-                    retired_game_id: Some(8522), ..Default::default()
+                    retired_game_ids: [Some(8522), None], ..Default::default()
                 },
             )
         };
@@ -1646,7 +1648,7 @@ mod tests {
                 "ChampSelect", Some(&stale_flow), None, None,
                 AuxSelectionObservation {
                     session: Some(board), extras: Some(&extras), player: Some("owner"),
-                    current_champion, presentation_only, retired_game_id: Some(8521),
+                    current_champion, presentation_only, retired_game_ids: [Some(8521), None],
                     ..Default::default()
                 },
             )
@@ -1685,7 +1687,7 @@ mod tests {
             "ChampSelect", Some(&stale_flow), None, None,
             AuxSelectionObservation {
                 session: Some(selection), current_champion: Some(77), player: Some("owner"),
-                retired_game_id: old_game, ..Default::default()
+                retired_game_ids: [old_game, None], ..Default::default()
             },
         );
         let data = view(observe(&selection, Some(8521)));
@@ -1728,7 +1730,7 @@ mod tests {
             "ChampSelect", Some(&retired_flow), None, None,
             AuxSelectionObservation {
                 session: Some(selection), player: Some("owner"), current_champion,
-                retired_game_id: Some(8521), ..Default::default()
+                retired_game_ids: [Some(8521), None], ..Default::default()
             },
         );
         let data = view(observe(&selection, None));
@@ -1820,7 +1822,7 @@ mod tests {
                     session: Some(draft),
                     player,
                     accepted_ready_mode: ready_mode,
-                    retired_game_id: Some(123),
+                    retired_game_ids: [Some(123), None],
                     current_champion: Some(103),
                     ..Default::default()
                 })

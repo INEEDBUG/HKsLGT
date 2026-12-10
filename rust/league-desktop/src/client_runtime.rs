@@ -10,7 +10,7 @@ use crate::{
     lcu::{
         aux_activity::{
             self, AuxActivity, AuxPhase, AuxSelectionAccess, AuxSelectionExtras,
-            AuxSelectionObservation, AuxView, ConfirmedDraftMode,
+            AuxSelectionObservation, AuxView, ConfirmedDraftMode, RETIRED_GAME_LIMIT,
         },
         game_art::{GameArt, GameArtPath},
         game_data::GameDataEndpoint,
@@ -46,6 +46,7 @@ mod post_game;
 
 const CLIENT_DISCOVERY: &str = "league-client-ux-main";
 const SGP: &str = "sgp-main";
+const REQUEUE_EVIDENCE_WINDOW: Duration = Duration::from_secs(3);
 
 #[derive(Default, PartialEq)]
 struct Snapshot {
@@ -76,7 +77,9 @@ struct DraftIdentity {
 #[derive(Default)]
 struct DraftRetirement {
     last_open: Option<DraftIdentity>,
-    retired: Option<DraftIdentity>,
+    // Gameflow can still report the canceled draft after its replacement ends.
+    retired: [Option<DraftIdentity>; RETIRED_GAME_LIMIT],
+    requeue_read: Option<(u64, Instant)>,
 }
 
 impl DraftRetirement {
@@ -98,7 +101,7 @@ impl DraftRetirement {
                 }
                 // Two agreeing current endpoints identify a new draft for the
                 // same player even when the previous terminal sample was missed.
-                self.retired = self.last_open.take();
+                self.retire_open();
             }
             // The first exit read can clear the view before gameflow confirms
             // the exit. Keep only the identity until the endpoints catch up.
@@ -110,8 +113,16 @@ impl DraftRetirement {
         }
     }
 
+    fn retire_open(&mut self) {
+        if let Some(draft) = self.last_open.take() {
+            self.retired.rotate_right(1);
+            self.retired[0] = Some(draft);
+            self.requeue_read = None;
+        }
+    }
+
     fn retain_owner(&mut self, instance: ClientInstance, player: Option<&str>) {
-        for draft in [&mut self.last_open, &mut self.retired] {
+        for draft in std::iter::once(&mut self.last_open).chain(&mut self.retired) {
             if draft.as_ref().is_some_and(|draft| {
                 draft.instance != instance || player.is_some_and(|player| draft.player != player)
             }) {
@@ -499,10 +510,16 @@ pub(crate) fn empty_game_data() -> Value {
 }
 
 impl RuntimeState {
-    fn retired_game_id(&self, instance: ClientInstance, player: Option<&str>) -> Option<u64> {
-        self.draft_retirement.retired.as_ref()
-            .filter(|retired| retired.instance == instance && Some(retired.player.as_str()) == player)
-            .map(|retired| retired.game_id)
+    fn retired_game_ids(
+        &self,
+        instance: ClientInstance,
+        player: Option<&str>,
+    ) -> [Option<u64>; RETIRED_GAME_LIMIT] {
+        std::array::from_fn(|index| {
+            self.draft_retirement.retired[index].as_ref()
+                .filter(|retired| retired.instance == instance && Some(retired.player.as_str()) == player)
+                .map(|retired| retired.game_id)
+        })
     }
 
     fn draft_mode_context(
@@ -1242,13 +1259,13 @@ impl ClientRuntime {
             .read_aux_selection_extras(&target, &selection)
             .await
             .unwrap_or_default();
-        let (previous_game_mode, accepted_ready_mode, retired_game_id) = {
+        let (previous_game_mode, accepted_ready_mode, retired_game_ids) = {
             let state = self.state.lock().map_err(|_| "客户端状态不可用。")?;
             let player = Some(player.puuid.as_str());
             let (previous, accepted, _) = state.draft_mode_context(
                 client.instance, player, flow.as_ref(), Some(&selection), ready_round,
             );
-            (previous, accepted, state.retired_game_id(client.instance, player))
+            (previous, accepted, state.retired_game_ids(client.instance, player))
         };
         let activity = AuxActivity::project_observed(
             "ChampSelect",
@@ -1263,7 +1280,7 @@ impl ClientRuntime {
                 previous_game_mode,
                 accepted_ready_mode,
                 ready_round,
-                retired_game_id,
+                retired_game_ids,
                 ..Default::default()
             },
         );
@@ -1852,13 +1869,21 @@ impl ClientRuntime {
         if state.generation != generation {
             return;
         }
-        let Some(draft) = state.draft_retirement.last_open.as_ref().filter(|draft| {
+        let retired = state.retired_game_ids(instance, player);
+        let retirement = &mut state.draft_retirement;
+        let Some(draft) = retirement.last_open.as_ref().filter(|draft| {
             draft.instance == instance && player == Some(draft.player.as_str())
         }) else {
+            retirement.requeue_read = None;
             return;
         };
-        if draft_exit_is_confirmed(phase, draft, flow, reads, activity, draft_absent) {
-            state.draft_retirement.retired = state.draft_retirement.last_open.take();
+        let mut requeue_read = retirement.requeue_read
+            .filter(|(observed_generation, _)| *observed_generation == generation)
+            .map(|(_, observed_at)| observed_at);
+        if draft_exit_is_confirmed(phase, draft, flow, reads, activity, draft_absent, &retired, &mut requeue_read) {
+            retirement.retire_open();
+        } else {
+            retirement.requeue_read = requeue_read.map(|read_at| (generation, read_at));
         }
     }
 
@@ -1994,20 +2019,20 @@ impl ClientRuntime {
         let (selection, selection_from_event, draft_absent) = selection?;
         let presentation_only = selection_from_event || phase_from_event;
         let live_selection = selection.as_ref().filter(|_| !presentation_only);
-        let (previous_game_mode, accepted_ready_mode, draft_mode_conflicted, retired_game_id) = if demand.aux {
+        let (previous_game_mode, accepted_ready_mode, draft_mode_conflicted, retired_game_ids) = if demand.aux {
             let mut state = self.state.lock().ok().filter(|state| state.generation == generation);
             if let Some(state) = state.as_deref_mut() {
                 state.draft_retirement.retain_owner(client.instance, player);
             }
-            let retired_game_id = state.as_ref()
-                .and_then(|state| state.retired_game_id(client.instance, player));
+            let retired_game_ids = state.as_ref()
+                .map_or([None; RETIRED_GAME_LIMIT], |state| state.retired_game_ids(client.instance, player));
             let (previous, accepted, conflicted) = state.as_ref().map_or(
                 (None, None, false),
                 |state| state.draft_mode_context(client.instance, player, flow, selection.as_ref(), ready_before.number),
             );
-            (previous, accepted, conflicted, retired_game_id)
+            (previous, accepted, conflicted, retired_game_ids)
         } else {
-            (None, None, false, None)
+            (None, None, false, [None; RETIRED_GAME_LIMIT])
         };
         let companions = demand.targets(
             client.instance,
@@ -2048,7 +2073,7 @@ impl ClientRuntime {
                 } else {
                     ready_before.number
                 },
-                retired_game_id,
+                retired_game_ids,
                 presentation_only,
             },
         );
@@ -2501,12 +2526,16 @@ impl ClientRuntime {
 
 fn draft_exit_is_confirmed(
     phase: &str,
-    retired: &DraftIdentity,
+    draft: &DraftIdentity,
     flow: Option<&GameflowSession>,
     reads: Option<&RoomReads>,
     activity: Option<&AuxActivity>,
     draft_absent: bool,
+    retired_game_ids: &[Option<u64>],
+    requeue_read: &mut Option<Instant>,
 ) -> bool {
+    let recently_requeued = requeue_read.take()
+        .is_some_and(|read_at| read_at.elapsed() <= REQUEUE_EVIDENCE_WINDOW);
     let is_exit_phase = |phase: &str| matches!(
         phase,
         "None" | "Lobby" | "Matchmaking" | "ReadyCheck" | "GameStart"
@@ -2515,7 +2544,7 @@ fn draft_exit_is_confirmed(
     );
     if !is_exit_phase(phase)
         || activity.and_then(AuxActivity::view).is_some_and(|view| {
-            view.phase == AuxPhase::ChampSelect && view.game_id == Some(retired.game_id)
+            view.phase == AuxPhase::ChampSelect && view.game_id == Some(draft.game_id)
         })
     {
         return false;
@@ -2533,7 +2562,7 @@ fn draft_exit_is_confirmed(
         let flow_game_id = flow.game_data.as_ref().and_then(|data| data.game_id);
         let game_id_matches = flow_game_id
             .filter(|&id| id > 0)
-            .is_none_or(|id| id == retired.game_id);
+            .is_none_or(|id| id == draft.game_id);
         is_exit_phase(&flow.phase) && game_id_matches && eligible_flow(flow)
     });
     if flow.is_some_and(|flow| !eligible_flow(flow)) {
@@ -2547,7 +2576,7 @@ fn draft_exit_is_confirmed(
                 && lobby["members"].as_array().is_some_and(|members| {
                     members
                         .iter()
-                        .any(|member| member["puuid"].as_str() == Some(&retired.player))
+                        .any(|member| member["puuid"].as_str() == Some(&draft.player))
                 })
         }),
         "Matchmaking" => reads.search_read && reads.search.as_ref().is_some_and(|search| {
@@ -2560,15 +2589,27 @@ fn draft_exit_is_confirmed(
     });
     if let Some(old) = flow.filter(|flow| flow.phase == "ChampSelect") {
         let old_game = old.game_data.as_ref().and_then(|data| data.game_id);
-        // A dodge can leave the gameflow session on the old draft. A confirmed
-        // requeue and an absent ChampSelect resource agree that the draft ended.
+        if !old_game.is_some_and(|id| id == draft.game_id || retired_game_ids.contains(&Some(id))) {
+            return false;
+        }
+        // Gameflow can lag on the draft ending here or on an earlier draft.
+        // Use the previous search read once if the current search is unavailable.
         let requeued = match phase {
-            "Matchmaking" => reads.and_then(|reads| reads.search.as_ref())
-                .is_some_and(|search| search["searchState"] == "Searching"),
-            "ReadyCheck" => reads.is_some_and(|reads| reads.ready_verified),
+            "Matchmaking" => reads.is_some_and(|reads| {
+                if room_confirms_exit && reads.search.as_ref().is_some_and(|search| search["searchState"] == "Searching") {
+                    *requeue_read = Some(Instant::now());
+                    return true;
+                }
+                recently_requeued && !reads.search_read && reads.lobby.as_ref().is_none_or(|lobby| {
+                    let config = &lobby["gameConfig"];
+                    config["isCustom"] != true && config["queueId"].as_u64()
+                        .is_none_or(|id| AramMode::from_queue_id(id).is_some())
+                })
+            }),
+            "ReadyCheck" => room_confirms_exit,
             _ => false,
         };
-        return old_game == Some(retired.game_id) && room_confirms_exit && requeued && draft_absent;
+        return requeued && draft_absent;
     }
 
     flow_confirms_exit || room_confirms_exit
@@ -2857,10 +2898,17 @@ mod companion_tests {
         retirement.observe_open(&current(8521));
         retirement.observe_open(&current(8522));
         assert_eq!(retirement.last_open.as_ref().map(|draft| draft.game_id), Some(8522));
-        assert_eq!(retirement.retired.as_ref().map(|draft| draft.game_id), Some(8521));
+        let retired_games = |retirement: &DraftRetirement| {
+            retirement.retired.each_ref().map(|draft| draft.as_ref().map(|draft| draft.game_id))
+        };
+        assert_eq!(retired_games(&retirement), [Some(8521), None]);
+        retirement.observe_open(&current(8523));
+        assert_eq!(retired_games(&retirement), [Some(8522), Some(8521)]);
+        retirement.observe_open(&current(8524));
+        assert_eq!(retired_games(&retirement), [Some(8523), Some(8522)]);
         retirement.retain_owner(instance, Some("another-account"));
         assert!(retirement.last_open.is_none());
-        assert!(retirement.retired.is_none());
+        assert_eq!(retired_games(&retirement), [None, None]);
     }
 
     #[test]
@@ -2907,6 +2955,8 @@ mod companion_tests {
             Some(&lagged_room),
             Some(&active),
             false,
+            &[],
+            &mut None,
         ));
 
         let terminal_flow: GameflowSession = serde_json::from_value(json!({
@@ -2919,6 +2969,8 @@ mod companion_tests {
             None,
             None,
             false,
+            &[],
+            &mut None,
         ));
     }
 
@@ -2937,17 +2989,34 @@ mod companion_tests {
             search_read: true,
             ..Default::default()
         };
-        let retired = |flow: &Value, room: &RoomReads, draft_absent| {
+        let retired = |flow: &Value, room: &RoomReads, draft_absent, previous: &[Option<u64>], requeue: &mut Option<Instant>| {
             let flow = serde_json::from_value(flow.clone()).unwrap();
-            draft_exit_is_confirmed("Matchmaking", &old, Some(&flow), Some(room), None, draft_absent)
+            draft_exit_is_confirmed("Matchmaking", &old, Some(&flow), Some(room), None, draft_absent, previous, requeue)
         };
-        assert!(retired(&flow, &room, true));
-        assert!(!retired(&flow, &room, false));
+        assert!(retired(&flow, &room, true, &[], &mut None));
+        assert!(!retired(&flow, &room, false, &[], &mut None));
         room.search.as_mut().unwrap()["searchState"] = json!("Invalid");
-        assert!(!retired(&flow, &room, true));
+        assert!(!retired(&flow, &room, true, &[], &mut None));
         room.search.as_mut().unwrap()["searchState"] = json!("Searching");
-        flow["gameData"]["gameId"] = json!(8524);
-        assert!(!retired(&flow, &room, true));
+        flow["gameData"]["gameId"] = json!(8521);
+        assert!(!retired(&flow, &room, true, &[], &mut None));
+        let previous = [Some(8521)];
+        assert!(retired(&flow, &room, true, &previous, &mut None));
+
+        let mut requeue = None;
+        assert!(!retired(&flow, &room, false, &previous, &mut requeue));
+        let unavailable = RoomReads::default();
+        assert!(retired(&flow, &unavailable, true, &previous, &mut requeue));
+        assert!(!retired(&flow, &unavailable, true, &previous, &mut requeue));
+
+        let mut expired = Instant::now().checked_sub(Duration::from_secs(4));
+        assert!(!retired(&flow, &unavailable, true, &previous, &mut expired));
+        let mut recent = Some(Instant::now());
+        let different_queue = RoomReads {
+            lobby: Some(json!({"gameConfig":{"queueId":420,"isCustom":false}})),
+            ..Default::default()
+        };
+        assert!(!retired(&flow, &different_queue, true, &previous, &mut recent));
     }
 
     #[test]
