@@ -23,6 +23,16 @@ $revision = (git -C $root rev-parse HEAD).Trim()
 if ($env:GITHUB_SHA -and $revision -cne $env:GITHUB_SHA) { throw 'Unexpected workflow checkout.' }
 
 $known = [ordered]@{
+  # Exact native inventories from the delivered beta.21 through beta.29 installers.
+  'trusted-1.0.0-beta.29.json' = 'cfb45e58556743d2a904b60ae0fcf9e687cc2daf4d4d20cf60a768c9249b17e9'
+  'trusted-1.0.0-beta.28.json' = '051c88e2abaa5fe6e15ed00d72fced1bb679014e43b5259bfcb959268069278c'
+  'trusted-1.0.0-beta.27.json' = '7d2b2e891b62fe7046ecfba12872d25f76358e5b18d3924cc1fc23dd4520bbe8'
+  'trusted-1.0.0-beta.26.json' = '3311bf19e4f46edf48bebe2e169cc9c896822f9fe211fdb7273385304cf93fbb'
+  'trusted-1.0.0-beta.25.json' = '9290489ee21c1a71efb57e11f0db42f7b39a9afdd65ea4ddabbee3a66f2878f2'
+  'trusted-1.0.0-beta.24.json' = '63317725552ed4409f5baf2261e083a86c91f6ef13fccc8bf0b71fefbf8b2768'
+  'trusted-1.0.0-beta.23.json' = '630857e3d2ae2066097f9be9aa668e67f8f4e139518e16a9d61e07ead766b431'
+  'trusted-1.0.0-beta.22.json' = 'b8760be16fde0df55f7b3875fe112adac4aaca1483f3daa8c0ce2531238e3e3d'
+  'trusted-1.0.0-beta.21.json' = 'f60e980b84886ff93006bc0b5802ccc3277441ff1a5b02e7576ebed603ca33aa'
   # Exact native inventory from the beta.20 candidate delivered from run 46084352923.
   'trusted-1.0.0-beta.20.json' = '0309d12529d55b2d3e47c95591534f8e5c19d65b0bb026e33d0e280a963936af'
   # Exact native inventory from the beta.19 candidate delivered from run 46046497678.
