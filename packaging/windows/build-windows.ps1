@@ -61,6 +61,7 @@ $target = 'x86_64-pc-windows-msvc'
 $scratchName = 'hkslgt-build-' + [Guid]::NewGuid().ToString('n')
 $scratch = [IO.Directory]::CreateDirectory((Join-Path $desktop $scratchName)).FullName
 $oldConfig = $env:TAURI_CONFIG
+$oldEncodedRustFlags = $env:CARGO_ENCODED_RUSTFLAGS
 try {
   if (!$WebView2Bootstrapper) {
     $WebView2Bootstrapper = Join-Path $scratch 'MicrosoftEdgeWebview2Setup.exe'
@@ -76,33 +77,52 @@ try {
     build = @{ frontendDist = "$scratchName/renderer" }
     bundle = @{ icon = @("$scratchName/renderer/league.ico") }
   } | ConvertTo-Json -Depth 4 -Compress
+  $cargoHome = if ($env:CARGO_HOME) { [IO.Path]::GetFullPath($env:CARGO_HOME) } else { Join-Path $env:USERPROFILE '.cargo' }
+  $buildRoots = [ordered]@{ cargo = $cargoHome; target = $cargoTarget; source = $root }
+  $remapFlags = foreach ($name in $buildRoots.Keys) {
+    $directory = $buildRoots[$name].TrimEnd('\', '/')
+    $prefix = "W:/hkslgt/$name"
+    "--remap-path-prefix=$directory=$prefix"
+    "--remap-path-prefix=$($directory.Replace('\', '/'))=$prefix"
+  }
+  $separator = [char]31
+  $priorFlags = $oldEncodedRustFlags
+  if ($null -eq $priorFlags -and $env:RUSTFLAGS) {
+    $priorFlags = ($env:RUSTFLAGS.Split(' ', [StringSplitOptions]::RemoveEmptyEntries) -join $separator)
+  }
+  $env:CARGO_ENCODED_RUSTFLAGS = (@($priorFlags) + $remapFlags | Where-Object { $_ }) -join $separator
+
   $cargoArgs = @('--release', '--locked', '--target', $target, '--target-dir', $cargoTarget)
   $desktopManifest = Join-Path $desktop 'Cargo.toml'
+  # Cargo is invoked directly here, so enable the feature that Tauri's build CLI sets.
+  $desktopCargoArgs = $cargoArgs + @('--manifest-path', $desktopManifest, '--features', 'tauri/custom-protocol')
   cargo test @cargoArgs --manifest-path (Join-Path $root 'rust/Cargo.toml') -p maxgamestudio-league-core
-  cargo test @cargoArgs --manifest-path $desktopManifest -- --test-threads=1
+  cargo test @desktopCargoArgs -- --test-threads=1
   if ($VerifyCompanionWindows) {
     $companionTest = 'desktop::companion_window_smoke::champ_select_opens_real_windows'
-    cargo test @cargoArgs --manifest-path $desktopManifest $companionTest -- --ignored --exact --nocapture
+    cargo test @desktopCargoArgs $companionTest -- --ignored --exact --nocapture
     # The full match flow reuses the room window. Exercise its first creation during a history read as well.
     $previousHistoryOnly = $env:HKSLGT_HISTORY_ONLY
     try {
       $env:HKSLGT_HISTORY_ONLY = '1'
-      cargo test @cargoArgs --manifest-path $desktopManifest $companionTest -- --ignored --exact --nocapture
+      cargo test @desktopCargoArgs $companionTest -- --ignored --exact --nocapture
     } finally {
       $env:HKSLGT_HISTORY_ONLY = $previousHistoryOnly
     }
-    foreach ($scenario in @(
-      'HKSLGT_HISTORY_CDN_ONLY',
-      'HKSLGT_CONSECUTIVE_KIWI_ONLY',
-      'HKSLGT_PARTIAL_KIWI_ONLY',
-      'HKSLGT_CHAMPION_PICKER_ONLY',
-      'HKSLGT_POST_GAME_ONLY',
-      'HKSLGT_SELECTION_EVENT_ONLY'
-    )) {
+    $scenarios = [ordered]@{
+      HKSLGT_HISTORY_CDN_ONLY = '1'
+      HKSLGT_CONSECUTIVE_KIWI_ONLY = '1'
+      HKSLGT_PARTIAL_KIWI_ONLY = '1'
+      HKSLGT_CHAMPION_PICKER_ONLY = '1'
+      HKSLGT_POST_GAME_ONLY = '1'
+      HKSLGT_SELECTION_EVENT_ONLY = '1'
+      HKSLGT_SELECTION_START_ORDER = 'fresh-toolbox-next-draft'
+    }
+    foreach ($scenario in $scenarios.Keys) {
       $previousScenario = [Environment]::GetEnvironmentVariable($scenario)
       try {
-        [Environment]::SetEnvironmentVariable($scenario, '1')
-        cargo test @cargoArgs --manifest-path $desktopManifest $companionTest -- --ignored --exact --nocapture
+        [Environment]::SetEnvironmentVariable($scenario, $scenarios[$scenario])
+        cargo test @desktopCargoArgs $companionTest -- --ignored --exact --nocapture
       } finally {
         if ($null -eq $previousScenario) {
           Remove-Item -LiteralPath "Env:$scenario"
@@ -125,10 +145,10 @@ try {
       'post_game_ballot_event_is_not_lost_during_slow_optional_sequence_read',
       'post_game_incomplete_successful_revalidation_requires_a_verified_ballot'
     )) {
-      cargo test @cargoArgs --manifest-path $desktopManifest "client_runtime::ready_accept_smoke::$case" -- --ignored --exact --nocapture
+      cargo test @desktopCargoArgs "client_runtime::ready_accept_smoke::$case" -- --ignored --exact --nocapture
     }
   }
-  cargo build @cargoArgs --manifest-path $desktopManifest
+  cargo build @desktopCargoArgs
 
   $release = Join-Path $cargoTarget "$target/release"
   $payload = [IO.Directory]::CreateDirectory((Join-Path $scratch 'payload')).FullName
@@ -154,6 +174,7 @@ try {
   } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $output 'provenance.json') -Encoding utf8NoBOM
 } finally {
   $env:TAURI_CONFIG = $oldConfig
+  $env:CARGO_ENCODED_RUSTFLAGS = $oldEncodedRustFlags
   $temporary = Get-Item -LiteralPath $scratch -Force
   if ($temporary.Parent.FullName -ine $desktop -or $temporary.Name -cne $scratchName -or
       ($temporary.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
