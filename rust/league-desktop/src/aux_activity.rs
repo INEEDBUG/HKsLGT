@@ -263,12 +263,11 @@ impl AuxActivity {
                     |owner| owner == player,
                 )
             });
-        let opening_live_bench = opening_cards && !observed.presentation_only
+        let live_opening_slot = opening_cards && !observed.presentation_only
             && observed.current_champion.is_none_or(|id| id == 0)
-            && select.is_some_and(|draft| {
-                draft["benchEnabled"] == true
-                    && flow.is_none_or(|flow| opening_metadata_matches(draft, flow))
-            });
+            && select.is_some_and(|draft| draft["benchEnabled"] == true);
+        let opening_live_bench = live_opening_slot
+            && select.is_some_and(|draft| flow.is_none_or(|flow| opening_metadata_matches(draft, flow)));
         // Initial KIWI cards can arrive before either endpoint assigns a game ID.
         // A lagging ReadyCheck can still supply queue evidence for the opening.
         let waiting_for_first_cards = select.is_none()
@@ -282,14 +281,8 @@ impl AuxActivity {
         let flow_refers_to_retired = observed.retired_game_id.is_some_and(|retired| {
             flow.is_some_and(|flow| flow_refers_to_retired_game(flow, retired))
         });
-        let replaced_retired_flow = !opening_ready_handoff && retired_flow_can_be_ignored(
-            phase,
-            flow,
-            select,
-            observed.retired_game_id,
-            signed_in,
-            observed.current_champion,
-        );
+        let replaced_retired_flow = !opening_ready_handoff
+            && retired_flow_can_be_ignored(phase, flow, select, &observed);
         let replaced_identified_game = replaced_retired_flow && flow.and_then(game_id).is_some();
         let flow = if replaced_retired_flow { None } else { flow };
         // These three LCU endpoints advance independently after a ready check.
@@ -579,14 +572,18 @@ impl AuxActivity {
             }
             // The opening action belongs to the live draft even if gameflow is
             // still on ReadyCheck. Its proof does not unlock the other controls.
+            let numbered_replacement_opening = replaced_identified_game && select_game.is_some()
+                && observed.current_champion == Some(0);
             let confirmed_opening_queue = synchronized
                 || (opening_ready_handoff && select_game.is_some() && select_game == flow_game
                     && queue_alias_confirmed && queue.and_then(AramMode::from_queue_id).is_some())
-                || ((flow_missing || opening_ready_handoff) && row_player == signed_in
-                    && queue_alias_confirmed && draft_queue.and_then(AramMode::from_queue_id).is_some())
+                || ((flow_missing || opening_ready_handoff || numbered_replacement_opening)
+                    && row_player == signed_in && queue_alias_confirmed
+                    && draft_queue.and_then(AramMode::from_queue_id).is_some())
                 || ((flow_missing || opening_ready_handoff)
                     && observed.accepted_ready_mode.is_some_and(|mode| Some(mode) == game_mode));
-            if direct_selection && opening_live_bench && confirmed_opening_queue
+            if direct_selection && confirmed_opening_queue
+                && (opening_live_bench || (numbered_replacement_opening && live_opening_slot))
                 && game_mode.is_some()
                 && (row_player == signed_in || observed.current_champion == Some(0))
                 && (select["isCustomGame"] == false
@@ -816,22 +813,17 @@ fn retired_flow_can_be_ignored(
     phase: &str,
     flow: Option<&GameflowSession>,
     select: Option<&Value>,
-    retired_game_id: Option<u64>,
-    signed_in: Option<&str>,
-    current_champion: Option<u32>,
+    observed: &AuxSelectionObservation<'_>,
 ) -> bool {
-    let (Some(flow), Some(select), Some(retired_game_id)) = (flow, select, retired_game_id) else {
+    let (Some(flow), Some(select), Some(retired_game_id), Some(player)) =
+        (flow, select, observed.retired_game_id, known_puuid(observed.player))
+    else {
         return false;
     };
-    let Some(current_game_id) = positive_id(&select["gameId"]) else {
-        return false;
-    };
+    let current_game_id = positive_id(&select["gameId"]);
     let queue_id = positive_id(&select["queueId"]);
-    let Some(player) = signed_in else {
-        return false;
-    };
     if phase != "ChampSelect"
-        || current_game_id == retired_game_id
+        || current_game_id == Some(retired_game_id)
         || !live_draft(select)
         || select["isCustomGame"] == true
         || select["isSpectating"] == true
@@ -843,7 +835,7 @@ fn retired_flow_can_be_ignored(
     };
     let own_champion = champion_id(&own_player["championId"]);
     if own_player["puuid"].as_str() != Some(player)
-        || current_champion.and_then(normalize_champion).is_some_and(|current| Some(current) != own_champion)
+        || observed.current_champion.and_then(normalize_champion).is_some_and(|current| Some(current) != own_champion)
     {
         return false;
     }
@@ -852,6 +844,19 @@ fn retired_flow_can_be_ignored(
         if unpicked_draft_slot(select).is_none() {
             return false;
         }
+    }
+
+    // A replacement can expose its roster before it has a game ID. Use the
+    // fresh roster and current-champion read for display, without taking the old ID.
+    if current_game_id.is_none()
+        && (observed.presentation_only
+            || select["benchEnabled"] != true
+            || observed.current_champion != Some(own_champion.unwrap_or(0))
+            || queue_id.and_then(AramMode::from_queue_id).is_none()
+            || select["timer"]["isInfinite"] == true
+            || !select["timer"]["adjustedTimeLeftInPhase"].as_u64().is_some_and(|ms| ms > 0))
+    {
+        return false;
     }
 
     let old_id = flow.game_data.as_ref().and_then(|data| data.game_id);
@@ -869,7 +874,7 @@ fn retired_flow_can_be_ignored(
         matches!(
             flow.phase.as_str(),
             "None" | "Lobby" | "Matchmaking" | "ReadyCheck" | "InProgress"
-                | "WaitingForStats" | "PreEndOfGame" | "EndOfGame"
+                | "WaitingForStats" | "PreEndOfGame" | "EndOfGame" | "TerminatedInError"
         )
     };
     let old_queue_raw = flow.queue().and_then(|queue| queue.id);
@@ -1574,6 +1579,95 @@ mod tests {
                 ..Default::default()
             },
         ).view().is_none());
+    }
+
+
+    #[test]
+    fn replacement_draft_shows_owned_bench_without_inheriting_the_retired_game() {
+        let stale_flow: GameflowSession = serde_json::from_value(json!({
+            "phase":"ChampSelect","gameData":{"gameId":8522,"queue":{"id":2400,"gameMode":"KIWI"}}
+        })).unwrap();
+        let mut draft = json!({
+            "gameId":0,"queueId":2400,"localPlayerCellId":0,"isCustomGame":false,"isSpectating":false,
+            "benchEnabled":true,
+            "myTeam":[{"cellId":0,"puuid":"owner","championId":54}],
+            "benchChampions":[{"championId":55}],
+            "timer":{"phase":"FINALIZATION","isInfinite":false,"adjustedTimeLeftInPhase":26000}
+        });
+        let observe = |board: &Value, player, current_champion, presentation_only| {
+            AuxActivity::project_observed(
+                "ChampSelect", Some(&stale_flow), None, None,
+                AuxSelectionObservation {
+                    session: Some(board), player, current_champion, presentation_only,
+                    retired_game_id: Some(8522), ..Default::default()
+                },
+            )
+        };
+        let current = observe(&draft, Some("owner"), Some(54), false);
+        let current = current.view().expect("HKSLGT_REPLACEMENT_CURRENT_BENCH");
+        assert_eq!(current.phase, AuxPhase::ChampSelect);
+        assert_eq!(current.game_id, None);
+        assert_eq!(current.champion_id, Some(54));
+        assert_eq!(current.bench, vec![55]);
+        assert!(!current.selection_actionable);
+        assert!(observe(&draft, Some("owner"), None, false).view().is_none());
+        assert!(observe(&draft, Some("owner"), Some(103), false).view().is_none());
+        assert!(observe(&draft, Some("other"), Some(54), false).view().is_none());
+        assert!(observe(&draft, Some("owner"), Some(54), true).view().is_none());
+        draft["queueId"] = json!(420);
+        assert!(observe(&draft, Some("owner"), Some(54), false).view().is_none());
+        draft["queueId"] = json!(2400);
+        draft["gameId"] = json!(8522);
+        assert!(observe(&draft, Some("owner"), Some(54), false).view().is_none());
+        draft["gameId"] = json!(8524);
+        let verified = observe(&draft, Some("owner"), Some(54), false);
+        assert!(verified.view().unwrap().selection_actionable);
+    }
+
+    #[test]
+    fn replacement_numbered_opening_pick_uses_the_live_draft_over_retired_gameflow() {
+        let stale_flow: GameflowSession = serde_json::from_value(json!({
+            "phase":"ChampSelect","gameData":{"gameId":8521,"queue":{"id":2400,"gameMode":"KIWI"}}
+        })).unwrap();
+        let mut draft = json!({
+            "gameId":8522,"queueId":2400,"localPlayerCellId":0,"isCustomGame":false,"isSpectating":false,
+            "benchEnabled":true,"allowSubsetChampionPicks":true,
+            "myTeam":[{"cellId":0,"puuid":"owner","championId":0}],
+            "actions":[[{"id":18,"actorCellId":0,"type":"pick","completed":false}]],
+            "timer":{"phase":"BAN_PICK","adjustedTimeLeftInPhase":9000}
+        });
+        let extras = AuxSelectionExtras {
+            pickable_champion_ids: Some(vec![22, 55, 136]),
+            subset_champion_ids: Some(vec![22, 55, 136]),
+            ..Default::default()
+        };
+        let observe = |board: &Value, current_champion, presentation_only| {
+            AuxActivity::project_observed(
+                "ChampSelect", Some(&stale_flow), None, None,
+                AuxSelectionObservation {
+                    session: Some(board), extras: Some(&extras), player: Some("owner"),
+                    current_champion, presentation_only, retired_game_id: Some(8521),
+                    ..Default::default()
+                },
+            )
+        };
+        let current = observe(&draft, Some(0), false);
+        let current = current.view().expect("expected a numbered opening board");
+        assert_eq!(current.game_id, Some(8522));
+        assert_eq!(current.first_pick_action_id, Some(18), "HKSLGT_REPLACEMENT_CURRENT_PICK");
+        assert!(!current.selection_actionable);
+        for unsupported in [
+            observe(&draft, Some(22), false),
+            observe(&draft, Some(0), true),
+        ] {
+            assert!(unsupported.view().is_none_or(|view| view.first_pick_action_id.is_none()));
+        }
+        draft["gameId"] = json!(0);
+        let partial = observe(&draft, Some(0), false);
+        let partial = partial.view().expect("the current opening cards should stay visible");
+        assert_eq!(partial.game_id, None);
+        assert_eq!(partial.first_pick_action_id, None);
+        assert!(!partial.selection_actionable);
     }
 
     #[test]

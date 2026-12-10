@@ -1844,6 +1844,7 @@ impl ClientRuntime {
         player: Option<&str>,
         reads: Option<&RoomReads>,
         activity: Option<&AuxActivity>,
+        draft_absent: bool,
     ) {
         let Ok(mut state) = self.state.lock() else {
             return;
@@ -1856,7 +1857,7 @@ impl ClientRuntime {
         }) else {
             return;
         };
-        if draft_exit_is_confirmed(phase, draft, flow, reads, activity) {
+        if draft_exit_is_confirmed(phase, draft, flow, reads, activity, draft_absent) {
             state.draft_retirement.retired = state.draft_retirement.last_open.take();
         }
     }
@@ -1959,23 +1960,24 @@ impl ClientRuntime {
         }
         let select = async {
             if !demand.reads_selection(raw_phase, flow, automate) {
-                return Ok((None, false));
+                return Ok((None, false, false));
             }
             let sample = tokio::time::timeout(first, self.transport.read_champ_select(&target))
                 .await
                 .unwrap_or(Err(LcuError::Timeout));
+            let draft_absent = sample.as_ref().is_ok_and(Value::is_null);
             let live = if read_aux_draft {
                 aux_sample_read(sample.map(Some), true)?
             } else {
                 sample.ok()
             }.filter(|value| value.as_object().is_some_and(|draft| !draft.is_empty()));
             if live.is_some() || !read_aux_draft || raw_phase != "ChampSelect" {
-                return Ok((live, false));
+                return Ok((live, false, draft_absent));
             }
             let cached = self.draft_event(client.instance).1.filter(|draft| {
                 aux_activity::opening_event_is_current(draft, player, flow).unwrap_or(true)
             });
-            Ok((cached.as_deref().cloned(), cached.is_some()))
+            Ok((cached.as_deref().cloned(), cached.is_some(), draft_absent))
         };
         let own_champion = async {
             if read_aux_draft {
@@ -1989,7 +1991,7 @@ impl ClientRuntime {
             own_champion,
             self.read_aux_room(&target, client.instance, raw_phase, demand.aux || room_enabled, ready_before),
         ).await;
-        let (selection, selection_from_event) = selection?;
+        let (selection, selection_from_event, draft_absent) = selection?;
         let presentation_only = selection_from_event || phase_from_event;
         let live_selection = selection.as_ref().filter(|_| !presentation_only);
         let (previous_game_mode, accepted_ready_mode, draft_mode_conflicted, retired_game_id) = if demand.aux {
@@ -2059,6 +2061,7 @@ impl ClientRuntime {
                 player,
                 Some(&reads),
                 Some(&activity),
+                draft_absent,
             );
         }
         let room = reads.sample(
@@ -2502,6 +2505,7 @@ fn draft_exit_is_confirmed(
     flow: Option<&GameflowSession>,
     reads: Option<&RoomReads>,
     activity: Option<&AuxActivity>,
+    draft_absent: bool,
 ) -> bool {
     let is_exit_phase = |phase: &str| matches!(
         phase,
@@ -2532,9 +2536,7 @@ fn draft_exit_is_confirmed(
             .is_none_or(|id| id == retired.game_id);
         is_exit_phase(&flow.phase) && game_id_matches && eligible_flow(flow)
     });
-    let flow_still_in_champ_select = flow.is_some_and(|flow| flow.phase == "ChampSelect");
-    let flow_is_contradictory = flow.is_some_and(|flow| !eligible_flow(flow));
-    if flow_still_in_champ_select || flow_is_contradictory {
+    if flow.is_some_and(|flow| !eligible_flow(flow)) {
         return false;
     }
 
@@ -2556,6 +2558,19 @@ fn draft_exit_is_confirmed(
         }),
         _ => false,
     });
+    if let Some(old) = flow.filter(|flow| flow.phase == "ChampSelect") {
+        let old_game = old.game_data.as_ref().and_then(|data| data.game_id);
+        // A dodge can leave the gameflow session on the old draft. A confirmed
+        // requeue and an absent ChampSelect resource agree that the draft ended.
+        let requeued = match phase {
+            "Matchmaking" => reads.and_then(|reads| reads.search.as_ref())
+                .is_some_and(|search| search["searchState"] == "Searching"),
+            "ReadyCheck" => reads.is_some_and(|reads| reads.ready_verified),
+            _ => false,
+        };
+        return old_game == Some(retired.game_id) && room_confirms_exit && requeued && draft_absent;
+    }
+
     flow_confirms_exit || room_confirms_exit
 }
 
@@ -2891,6 +2906,7 @@ mod companion_tests {
             Some(&live_flow),
             Some(&lagged_room),
             Some(&active),
+            false,
         ));
 
         let terminal_flow: GameflowSession = serde_json::from_value(json!({
@@ -2902,7 +2918,36 @@ mod companion_tests {
             Some(&terminal_flow),
             None,
             None,
+            false,
         ));
+    }
+
+    #[test]
+    fn confirmed_requeue_and_missing_draft_retire_lagged_champ_select_flow() {
+        let old = DraftIdentity {
+            instance: ClientInstance { pid: 42, created_at: 1 },
+            player: "owner".to_owned(),
+            game_id: 8522,
+        };
+        let mut flow = json!({
+            "phase":"ChampSelect","gameData":{"gameId":8522,"queue":{"id":2400,"gameMode":"KIWI"}}
+        });
+        let mut room = RoomReads {
+            search: Some(json!({"queueId":2400,"searchState":"Searching"})),
+            search_read: true,
+            ..Default::default()
+        };
+        let retired = |flow: &Value, room: &RoomReads, draft_absent| {
+            let flow = serde_json::from_value(flow.clone()).unwrap();
+            draft_exit_is_confirmed("Matchmaking", &old, Some(&flow), Some(room), None, draft_absent)
+        };
+        assert!(retired(&flow, &room, true));
+        assert!(!retired(&flow, &room, false));
+        room.search.as_mut().unwrap()["searchState"] = json!("Invalid");
+        assert!(!retired(&flow, &room, true));
+        room.search.as_mut().unwrap()["searchState"] = json!("Searching");
+        flow["gameData"]["gameId"] = json!(8524);
+        assert!(!retired(&flow, &room, true));
     }
 
     #[test]

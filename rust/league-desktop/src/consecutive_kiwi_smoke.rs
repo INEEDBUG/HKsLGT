@@ -16,6 +16,7 @@ use std::{
 const FIRST_GAME: u64 = 8521;
 const SECOND_GAME: u64 = 8522;
 const UNRELATED_GAME: u64 = 8523;
+const REPLACEMENT_GAME: u64 = 8524;
 const KIWI_QUEUE: u32 = 2400;
 const BENCH_SWAP: &str = "/lol-champ-select/v1/session/bench/swap/";
 const FIRST_CARD_PICK: &str = "/lol-champ-select/v1/session/actions/17";
@@ -126,7 +127,11 @@ impl RoomFixture {
         let accepted = (|| {
             let requested = requested.parse::<u32>().ok()?;
             let selection = draft.selection.as_mut()?;
-            if selection["gameId"] != SECOND_GAME || selection["queueId"] != KIWI_QUEUE {
+            if !matches!(
+                selection["gameId"].as_u64(),
+                Some(SECOND_GAME | REPLACEMENT_GAME)
+            ) || selection["queueId"] != KIWI_QUEUE
+            {
                 return None;
             }
             let local = &selection["myTeam"][0];
@@ -1091,6 +1096,100 @@ async fn check_automatic_bench_owner(
     println!("HKSLGT_KIWI_AUTOMATIC_BENCH_OWNER: different owner sent zero writes; signed-in owner swapped once and read back");
 }
 
+async fn check_replacement_after_dodge(
+    app: &AppHandle,
+    client: &Arc<LocalClient>,
+    aux: &WebviewWindow,
+) {
+    let server = app.state::<MiniClient>();
+    let runtime = app.state::<ClientRuntime>();
+    let hwnd = aux.hwnd().unwrap();
+    let stale_flow = kiwi_flow("ChampSelect", SECOND_GAME);
+    sample(
+        app,
+        client,
+        "Matchmaking",
+        DraftFixture {
+            gameflow: Some(stale_flow.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    check_renderer(
+        aux,
+        "!document.querySelector('.current-champion, .bench')",
+        "the confirmed requeue and missing draft clear the canceled second draft despite lagging gameflow",
+        || {},
+    )
+    .await;
+
+    let replacement = |id| DraftFixture {
+        gameflow: Some(stale_flow.clone()),
+        selection: Some(selection(id, 136, 55, 26_000)),
+        current_champion: Some(136),
+        ..Default::default()
+    };
+    sample(app, client, "ChampSelect", replacement(0)).await;
+    let (_, state) = runtime
+        .fields(crate::lcu::aux_activity::NAMESPACE, "state")
+        .unwrap()
+        .unwrap();
+    if state["view"].is_null() {
+        check_renderer(
+            aux,
+            STOCK_IDLE_MINI,
+            "the 26-second replacement draft reproduces the actual stock idle panel",
+            || {},
+        )
+        .await;
+        panic!("HKSLGT_REPLACEMENT_DRAFT_IDLE_RED: after the second draft dodged, the live unnumbered replacement roster was hidden by retired gameflow");
+    }
+    second_draft_portraits(
+        aux,
+        136,
+        55,
+        false,
+        "live replacement portraits are read-only until the client gives the draft a number",
+    )
+    .await;
+    assert_forged_swap_blocked(
+        aux,
+        &server,
+        55,
+        "a roster alone cannot authorize a swap in an unnumbered replacement",
+    )
+    .await;
+
+    sample(app, client, "ChampSelect", replacement(REPLACEMENT_GAME)).await;
+    second_draft_portraits(
+        aux,
+        136,
+        55,
+        true,
+        "the numbered replacement can use its own bench",
+    )
+    .await;
+    click_and_read_swap(
+        app,
+        client,
+        aux,
+        &stale_flow,
+        55,
+        "replacement draft bench swap",
+    )
+    .await;
+    second_draft_portraits(
+        aux,
+        55,
+        136,
+        true,
+        "replacement swap is decoded from client readback",
+    )
+    .await;
+    assert_eq!(aux.hwnd().unwrap(), hwnd);
+    println!("HKSLGT_REPLACEMENT_DRAFT_PASS: same Mini, readonly before ID, one verified bench POST after ID and decoded readback");
+}
+
 pub(super) async fn check(app: &AppHandle) {
     set_preference(app, AUX_WINDOW, "enabled", true);
     set_preference(app, OPGG_WINDOW, "enabled", false);
@@ -1545,14 +1644,16 @@ pub(super) async fn check(app: &AppHandle) {
     assert_eq!(aux.hwnd().unwrap(), hwnd);
     assert!(aux.is_visible().unwrap());
     check_automatic_bench_owner(app, &client, &aux, bench, champion).await;
+    check_replacement_after_dodge(app, &client, &aux).await;
 
     next["queueId"] = json!(420);
+    next["gameId"] = json!(REPLACEMENT_GAME);
     sample(
         app,
         &client,
         "ChampSelect",
         DraftFixture {
-            gameflow: Some(flow("ChampSelect", SECOND_GAME, 420, "CLASSIC")),
+            gameflow: Some(flow("ChampSelect", REPLACEMENT_GAME, 420, "CLASSIC")),
             selection: Some(next),
             current_champion: Some(champion),
             ..Default::default()
@@ -1582,6 +1683,7 @@ pub(super) async fn check(app: &AppHandle) {
             ("POST".to_owned(), format!("{BENCH_SWAP}136")),
             ("POST".to_owned(), format!("{BENCH_SWAP}55")),
             ("POST".to_owned(), format!("{BENCH_SWAP}136")),
+            ("POST".to_owned(), format!("{BENCH_SWAP}55")),
             ("POST".to_owned(), format!("{BENCH_SWAP}55")),
         ]
     );
@@ -1631,5 +1733,5 @@ pub(super) async fn check(app: &AppHandle) {
         "the actual queue caption did not skip a displayed second: {whole_seconds:?}"
     );
     assert_eq!(aux.hwnd().unwrap(), hwnd);
-    println!("HKSLGT_CONSECUTIVE_KIWI_PASS: same Mini, three manual and one automatic verified bench swaps with decoded client readback, no stale or forged writes; displayed seconds {whole_seconds:?} over {span:.0}ms");
+    println!("HKSLGT_CONSECUTIVE_KIWI_PASS: same Mini, four manual and one automatic verified bench swaps with decoded client readback, no stale or forged writes; displayed seconds {whole_seconds:?} over {span:.0}ms");
 }
