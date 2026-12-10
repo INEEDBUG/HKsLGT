@@ -32,6 +32,7 @@ pub(crate) struct AuxSelectionObservation<'a> {
     pub(crate) ready_round: u64,
     pub(crate) retired_game_ids: [Option<u64>; RETIRED_GAME_LIMIT],
     pub(crate) presentation_only: bool,
+    pub(crate) allow_unconfirmed_attachment: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -285,7 +286,23 @@ impl AuxActivity {
         let replaced_retired_flow = !opening_ready_handoff
             && retired_flow_can_be_ignored(phase, flow, select, &observed);
         let replaced_identified_game = replaced_retired_flow && flow.and_then(game_id).is_some();
-        let flow = if replaced_retired_flow { None } else { flow };
+        // A fresh attachment may have no history of the game still reported by
+        // gameflow. Show the independently verified board, without using that
+        // conflicting response as permission to make changes.
+        let show_live_board_read_only = observed.allow_unconfirmed_attachment
+            && !replaced_retired_flow
+            && !observed.presentation_only
+            && owns_live_bench
+            && same_pick()
+            && select.is_some_and(has_selection_time)
+            && draft_queue.and_then(AramMode::from_queue_id).is_some()
+            && flow.is_some_and(|flow| {
+                flow.phase == "ChampSelect"
+                    && flow.queue_id() == draft_queue
+                    && flow.game_data.as_ref().is_none_or(|game| game.is_custom_game != Some(true))
+                    && game_id(flow).zip(select_game).is_some_and(|(flow_game, draft_game)| flow_game != draft_game)
+            });
+        let flow = if replaced_retired_flow || show_live_board_read_only { None } else { flow };
         // These three LCU endpoints advance independently after a ready check.
         // Promote using corroborated current draft evidence from this client.
         let promoted = matches!(phase, "" | "Matchmaking" | "ReadyCheck")
@@ -528,8 +545,7 @@ impl AuxActivity {
                 && current_pick.is_some()
                 && current_pick == roster_pick
                 && matches!(view.timer_phase.as_deref(), Some("PLANNING" | "BAN_PICK" | "FINALIZATION"))
-                && select["timer"]["isInfinite"] != true
-                && select["timer"]["adjustedTimeLeftInPhase"].as_u64().is_some_and(|ms| ms > 0);
+                && has_selection_time(select);
             view.selection_actionable = direct_selection
                 && !observed.presentation_only
                 && game_mode.is_some()
@@ -855,8 +871,7 @@ fn retired_flow_can_be_ignored(
             || select["benchEnabled"] != true
             || observed.current_champion != Some(own_champion.unwrap_or(0))
             || queue_id.and_then(AramMode::from_queue_id).is_none()
-            || select["timer"]["isInfinite"] == true
-            || !select["timer"]["adjustedTimeLeftInPhase"].as_u64().is_some_and(|ms| ms > 0))
+            || !has_selection_time(select))
     {
         return false;
     }
@@ -909,6 +924,11 @@ fn live_draft(select: &Value) -> bool {
     matches!(timer["phase"].as_str(), Some("PLANNING" | "BAN_PICK" | "FINALIZATION" | "GAME_STARTING"))
         && timer["adjustedTimeLeftInPhase"].as_u64().is_some_and(|ms| ms < 86_400_000)
         && select["myTeam"].as_array().is_some_and(|team| !team.is_empty())
+}
+
+fn has_selection_time(select: &Value) -> bool {
+    let timer = &select["timer"];
+    timer["isInfinite"] != true && timer["adjustedTimeLeftInPhase"].as_u64().is_some_and(|ms| ms > 0)
 }
 
 /// Opening events need their own player and compatible evidence from the current read.

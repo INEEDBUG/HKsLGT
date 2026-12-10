@@ -40,6 +40,7 @@ pub(super) enum StartOrder {
     Http404,
     LobbyFirst,
     ToolboxFirst,
+    FreshToolboxNextDraft,
 }
 
 impl StartOrder {
@@ -49,6 +50,7 @@ impl StartOrder {
             "http-404" => Some(Self::Http404),
             "lobby-first" => Some(Self::LobbyFirst),
             "toolbox-first" => Some(Self::ToolboxFirst),
+            "fresh-toolbox-next-draft" => Some(Self::FreshToolboxNextDraft),
             _ => panic!("unknown HKSLGT_SELECTION_START_ORDER value"),
         }
     }
@@ -76,6 +78,7 @@ struct Scene {
     champion: u32,
     bench: Vec<u32>,
     timer_ms: u64,
+    gameflow_override: Option<Value>,
     selection_override: Option<(u16, Value)>,
     selection_reads: usize,
     flow_reads: usize,
@@ -109,6 +112,7 @@ impl SelectionFixture {
             champion: 22,
             bench: Vec::new(),
             timer_ms: 30_000,
+            gameflow_override: None,
             selection_override: None,
             selection_reads: 0,
             flow_reads: 0,
@@ -296,7 +300,10 @@ pub(super) async fn check_start_order(app: &AppHandle, order: StartOrder) {
     let runtime = app.state::<ClientRuntime>();
     set_preference(app, AUX_WINDOW, "enabled", true);
     set_preference(app, AUX_WINDOW, "autoShow", true);
-    let lobby_first = matches!(order, StartOrder::LobbyFirst | StartOrder::ToolboxFirst);
+    let lobby_first = matches!(
+        order,
+        StartOrder::LobbyFirst | StartOrder::ToolboxFirst | StartOrder::FreshToolboxNextDraft
+    );
     {
         let mut scene = fixture.scene.lock().unwrap();
         if lobby_first {
@@ -358,6 +365,12 @@ pub(super) async fn check_start_order(app: &AppHandle, order: StartOrder) {
             || {},
         )
         .await;
+        if order == StartOrder::FreshToolboxNextDraft {
+            check_fresh_toolbox_next_draft(&runtime, fixture, &lobby).await;
+            monitor.abort();
+            let _ = lobby.close();
+            return;
+        }
         let hwnd = lobby.hwnd().unwrap();
         set_startup_cards(&mut fixture.scene.lock().unwrap());
         Some(hwnd)
@@ -466,6 +479,130 @@ pub(super) async fn check_start_order(app: &AppHandle, order: StartOrder) {
     println!("HKSLGT_START_ORDER_PASS: {order:?}; actual auto-connect, decoded opening cards, one verified later bench POST");
     monitor.abort();
     let _ = aux.close();
+}
+
+async fn check_fresh_toolbox_next_draft(
+    runtime: &ClientRuntime,
+    fixture: &SelectionFixture,
+    aux: &WebviewWindow,
+) {
+    const CURRENT_GAME: u64 = 7102;
+    let hwnd = aux.hwnd().unwrap();
+    assert!(runtime
+        .selected_client()
+        .is_some_and(|current| current.instance == fixture.client.instance));
+    assert!(fixture.wait_subscribed(Duration::from_secs(4)).await);
+    assert_eq!(
+        fixture.selection_reads(),
+        0,
+        "the new runtime never observed the old draft"
+    );
+    let current = {
+        let mut scene = fixture.scene.lock().unwrap();
+        scene.http_phase = "ChampSelect";
+        scene.game_id = CURRENT_GAME;
+        scene.champion = 22;
+        scene.bench = vec![103];
+        scene.timer_ms = 9_000;
+        let current = session(&scene);
+        scene.selection_override = Some((200, current.clone()));
+        scene.gameflow_override = Some(json!({
+            "phase":"ChampSelect",
+            "gameData":{
+                "gameId":7100,"isCustomGame":false,
+                "queue":{"id":2400,"gameMode":"KIWI","type":"KIWI"},
+                "playerChampionSelections":[{"puuid":PLAYER,"championId":55}]
+            }
+        }));
+        current
+    };
+    assert!(
+        fixture
+            .wait_for_selection_reads(1, Duration::from_secs(6))
+            .await
+    );
+    let state = tokio::time::timeout(Duration::from_secs(6), async {
+        loop {
+            let (_, state) = runtime
+                .fields(crate::lcu::aux_activity::NAMESPACE, "state")
+                .unwrap()
+                .unwrap();
+            if state["view"]["phase"] != "Lobby" {
+                return state;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the fresh monitor applied the new HTTP draft over the observed room");
+    if state["view"].is_null() {
+        check_renderer(
+            aux,
+            STOCK_IDLE_MINI,
+            "the real fresh Toolbox Mini falls back to idle while the new roster is live",
+            || {},
+        )
+        .await;
+        panic!("HKSLGT_FRESH_TOOLBOX_NEXT_DRAFT_IDLE_RED: a new client attachment hid an owned nine-second draft when gameflow still named the prior game");
+    }
+    assert_eq!(state["view"]["timerPhase"], "FINALIZATION");
+    assert_eq!(state["view"]["selectionActionable"], false);
+    assert!(fixture.wait_for_selection_reads(2, Duration::from_secs(6)).await);
+    check_renderer(aux, r#"
+        document.querySelector('.aux-activity[data-phase=ChampSelect] .current-champion[data-champion-id="22"] img')?.naturalWidth > 1 &&
+        document.querySelector('.bench [data-champion-id="103"][aria-disabled=true] img')?.naturalWidth > 1 &&
+        !document.querySelector('.current-champion[data-champion-id="55"]')
+    "#, "fresh attachment draws the new, signed-in board read-only over the unrelated prior gameflow", || {}).await;
+    aux.eval(
+        r#"
+        window.__TAURI__.core.invoke('league_call', {
+            namespace: 'aux-activity-main', method: 'swapBenchChampion', args: [103]
+        }).then(result => document.documentElement.dataset.freshToolboxWrite =
+            result.success === false ? 'blocked' : 'unexpected')
+    "#,
+    )
+    .unwrap();
+    check_renderer(
+        aux,
+        "document.documentElement.dataset.freshToolboxWrite === 'blocked'",
+        "a conflicting cold-attach observation cannot authorize a bench write",
+        || {},
+    )
+    .await;
+    assert!(fixture.scene.lock().unwrap().posts.is_empty());
+
+    let mut foreign = current;
+    foreign["myTeam"][0]["puuid"] = json!("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+    fixture.scene.lock().unwrap().selection_override = Some((200, foreign));
+    check_renderer(
+        aux,
+        STOCK_IDLE_MINI,
+        "the same-looking roster with a different owner must clear the Mini",
+        || {},
+    )
+    .await;
+    assert!(fixture.scene.lock().unwrap().posts.is_empty());
+
+    {
+        let mut scene = fixture.scene.lock().unwrap();
+        scene.flow_phase = "ChampSelect";
+        scene.gameflow_override = None;
+        scene.selection_override = None;
+    }
+    click(aux, r#".bench [data-champion-id="103"]"#).await;
+    check_renderer(
+        aux,
+        r#"
+        document.querySelector('.current-champion[data-champion-id="103"] img')?.naturalWidth > 1 &&
+        document.querySelector('.bench [data-champion-id="22"] img')?.naturalWidth > 1
+    "#,
+        "both HTTP observations now agree on the replacement and the accepted swap reads back",
+        || {},
+    )
+    .await;
+    assert_eq!(fixture.scene.lock().unwrap().posts, [SWAP_AHRI]);
+    assert_eq!(aux.hwnd().unwrap(), hwnd);
+    println!("HKSLGT_FRESH_TOOLBOX_NEXT_DRAFT_PASS: authentic auto-connect, current readonly roster over stale flow, zero foreign writes, then one real bench swap in the same Mini");
 }
 
 pub(super) async fn check(app: &AppHandle) {
@@ -1190,7 +1327,7 @@ fn serve_http<S: Read + Write>(
                 if scene.queue_id != 0 {
                     result["map"] = json!({"name":"Howling Abyss","gameMode":mode,"assets":{}});
                 }
-                (200, result)
+                (200, scene.gameflow_override.clone().unwrap_or(result))
             }
             ("GET", "/lol-lobby/v2/lobby") if scene.http_phase == "Lobby" => (
                 200,

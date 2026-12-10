@@ -72,6 +72,7 @@ struct DraftIdentity {
     instance: ClientInstance,
     player: String,
     game_id: u64,
+    numbered_confirmed: bool,
 }
 
 #[derive(Default)]
@@ -95,8 +96,12 @@ impl DraftRetirement {
         if let Some((game_id, player)) = view.game_id.zip(player)
             .filter(|&(_, player)| view.selection_player.as_deref() == Some(player))
         {
-            if let Some(previous) = self.last_open.as_ref() {
-                if previous.game_id == game_id || !view.numbered_draft_confirmed {
+            if let Some(previous) = self.last_open.as_mut() {
+                if previous.game_id == game_id {
+                    previous.numbered_confirmed |= view.numbered_draft_confirmed;
+                    return;
+                }
+                if !view.numbered_draft_confirmed {
                     return;
                 }
                 // Two agreeing current endpoints identify a new draft for the
@@ -109,6 +114,7 @@ impl DraftRetirement {
                 instance: active.instance,
                 player: player.to_owned(),
                 game_id,
+                numbered_confirmed: view.numbered_draft_confirmed,
             });
         }
     }
@@ -118,6 +124,13 @@ impl DraftRetirement {
             self.retired.rotate_right(1);
             self.retired[0] = Some(draft);
             self.requeue_read = None;
+        }
+    }
+
+    fn allows_unconfirmed_attachment(&self, game_id: Option<u64>) -> bool {
+        match self.last_open.as_ref() {
+            Some(open) => !open.numbered_confirmed && game_id == Some(open.game_id),
+            None => self.retired.iter().all(Option::is_none),
         }
     }
 
@@ -2019,20 +2032,24 @@ impl ClientRuntime {
         let (selection, selection_from_event, draft_absent) = selection?;
         let presentation_only = selection_from_event || phase_from_event;
         let live_selection = selection.as_ref().filter(|_| !presentation_only);
-        let (previous_game_mode, accepted_ready_mode, draft_mode_conflicted, retired_game_ids) = if demand.aux {
+        let (previous_game_mode, accepted_ready_mode, draft_mode_conflicted, retired_game_ids, allow_unconfirmed_attachment) = if demand.aux {
             let mut state = self.state.lock().ok().filter(|state| state.generation == generation);
             if let Some(state) = state.as_deref_mut() {
                 state.draft_retirement.retain_owner(client.instance, player);
             }
             let retired_game_ids = state.as_ref()
                 .map_or([None; RETIRED_GAME_LIMIT], |state| state.retired_game_ids(client.instance, player));
+            let allow_unconfirmed_attachment = state.as_ref().is_some_and(|state| {
+                let game_id = live_selection.and_then(|draft| draft["gameId"].as_u64());
+                state.draft_retirement.allows_unconfirmed_attachment(game_id)
+            });
             let (previous, accepted, conflicted) = state.as_ref().map_or(
                 (None, None, false),
                 |state| state.draft_mode_context(client.instance, player, flow, selection.as_ref(), ready_before.number),
             );
-            (previous, accepted, conflicted, retired_game_ids)
+            (previous, accepted, conflicted, retired_game_ids, allow_unconfirmed_attachment)
         } else {
-            (None, None, false, [None; RETIRED_GAME_LIMIT])
+            (None, None, false, [None; RETIRED_GAME_LIMIT], false)
         };
         let companions = demand.targets(
             client.instance,
@@ -2075,6 +2092,7 @@ impl ClientRuntime {
                 },
                 retired_game_ids,
                 presentation_only,
+                allow_unconfirmed_attachment,
             },
         );
         if demand.aux {
@@ -2920,6 +2938,7 @@ mod companion_tests {
             },
             player: "owner".to_owned(),
             game_id: 8521,
+            numbered_confirmed: true,
         };
         let live_flow: GameflowSession = serde_json::from_value(json!({
             "phase":"ChampSelect","gameData":{"gameId":8521,"queue":{"id":2400,"gameMode":"KIWI"}}
@@ -2980,6 +2999,7 @@ mod companion_tests {
             instance: ClientInstance { pid: 42, created_at: 1 },
             player: "owner".to_owned(),
             game_id: 8522,
+            numbered_confirmed: true,
         };
         let mut flow = json!({
             "phase":"ChampSelect","gameData":{"gameId":8522,"queue":{"id":2400,"gameMode":"KIWI"}}
