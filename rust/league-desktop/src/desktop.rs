@@ -609,6 +609,15 @@ async fn league_call(
                 client.select(window.app_handle(), selection)?;
                 Ok(Value::Null)
             }
+            (crate::room_flow::NAMESPACE, "watchFriends") if window.label()=="main" && args.len()==1 => {
+                client.watch_friends(app,args[0].as_bool().ok_or("无效的好友订阅。")?)?;
+                Ok(Value::Null)
+            }
+            (crate::room_flow::NAMESPACE, "setFriendsToBeInvited") if window.label()=="main" && args.len()==1 => {
+                let players=serde_json::from_value::<Vec<String>>(args[0].clone()).map_err(|_|"无效的预约好友。")?;
+                client.schedule_friends(app,players)?;
+                Ok(Value::Null)
+            }
             (crate::room_flow::NAMESPACE, "cancelAutoAccept" | "cancelAutoMatchmaking")
                 if matches!(window.label(), "main" | "aux") && args.is_empty() =>
             {
@@ -747,7 +756,12 @@ async fn league_call(
                         state_fields(window_state(app, window_label(namespace).unwrap())?, None),
                     ),
                     (Some(namespace), Some(name)) => {
-                        if let Some((revision, fields)) = client.fields(namespace, name)? {
+                        if let Some((revision, mut fields)) = client.fields(namespace, name)? {
+                            if namespace==crate::room_flow::NAMESPACE && name=="state" && window.label()!="main" {
+                                if let Some(data)=fields.as_object_mut() {
+                                    for key in ["friends","friendsToBeInvited","canScheduleInvites"] {data.remove(key);}
+                                }
+                            }
                             return Ok(state_fields(fields, Some(revision)));
                         }
                         let db = profile.database.lock().map_err(|_| "数据库连接中断。")?;
@@ -831,6 +845,10 @@ async fn league_call(
                     };
                     let room = namespace == crate::room_flow::NAMESPACE
                         && crate::room_flow::is_room_setting(key);
+                    let automation = !room && (namespace==crate::room_flow::NAMESPACE || namespace=="auto-misc-main");
+                    if automation && window.label()!="main" {
+                        return Err("只能从主窗更改自动化设置。".into());
+                    }
                     if room && !matches!(window.label(), "main" | "aux") {
                         return Err("只能从主窗或小型辅助面板更改房间设置。".into());
                     }
@@ -842,6 +860,9 @@ async fn league_call(
                             app,
                             bootstrap::room_options(&db).map_err(io::Error::other)?,
                         )?;
+                    } else if automation {
+                        let (gameflow,misc)=bootstrap::automation_settings(&db).map_err(io::Error::other)?;
+                        client.replace_automation(app,gameflow,misc)?;
                     }
                 }
                 let value = value.expect("settings reads have returned");
@@ -950,6 +971,7 @@ pub(crate) fn run() -> tauri::Result<()> {
                 resg_preferences,
                 aram_options,
                 room_options,
+                automation_settings,
                 aux,
                 opgg_preferences,
                 game_shortcut,
@@ -974,6 +996,7 @@ pub(crate) fn run() -> tauri::Result<()> {
                     bootstrap::resg_preferences(&db).map_err(io::Error::other)?,
                     bootstrap::aram_options(&db).map_err(io::Error::other)?,
                     bootstrap::room_options(&db).map_err(io::Error::other)?,
+                    bootstrap::automation_settings(&db).map_err(io::Error::other)?,
                     AuxWindow::new(aux["enabled"] == true, aux["autoShow"] == true),
                     OpggPreferences {
                         enabled: opgg["enabled"] == true,
@@ -986,6 +1009,8 @@ pub(crate) fn run() -> tauri::Result<()> {
             };
             app.manage(profile);
             let client = ClientRuntime::new(auto_connect, aram_options)?;
+            client.replace_automation(app.handle(),automation_settings.0,automation_settings.1)
+                .map_err(io::Error::other)?;
             client
                 .replace_room_options(app.handle(), room_options)
                 .map_err(io::Error::other)?;

@@ -171,73 +171,290 @@ test('native OP.GG keeps the local shell and opens the official guide only throu
   assert.doesNotMatch(html, /https:|ws:/)
 })
 
-test('the native automation page keeps live room switches and explains inactive options', () => {
+test('the native automation page keeps every upstream gameflow control and orders queue strategies', () => {
   const config = createNativeRendererConfig({}, stagedSource, outDir)
   const file = join(config.root, 'src-main-window/views/automation/AutoGameflow.vue')
   const supported = [
     'AutoAcceptEnabled', 'AutoAcceptDelaySeconds', 'AutoHonorEnabled', 'PlayAgainEnabled',
     'AutoMatchmakingEnabled', 'AutoMatchmakingMinimumMembers', 'AutoMatchmakingDelaySeconds',
-    'AutoMatchmakingWaitForInvitees'
+    'AutoMatchmakingWaitForInvitees', 'AutoMatchmakingRematchStrategy',
+    'AutoMatchmakingRematchFixedDuration', 'AutoReconnectEnabled', 'AutoSkipLeaderEnabled',
+    'AutoHandleInvitationsEnabled', 'RejectInvitationWhenAway', 'InvitationHandlingStrategies',
+    'AutoSendARAMTeamSideEnabled', 'AutoSendARAMTeamSideVisibleToTeam'
   ]
-  const liveRows = supported.map((name) => `          <NSwitch @update:value="(v) => shard.set${name}(v)" />`).join('\n')
+  const liveRows = supported.map((name) => `<NSwitch @update:value="(v) => shard.set${name}(v)" />`).join('\n')
   const source = `<template>
-  <div>
-    <NScrollbar>
-      <div>
-        <SettingsSection>
 ${liveRows}
           <SettingsRow
-            :label="t('automation.gameflow.autoMatchmakingRematchStrategy.label')"
+            :label-width="260"
+            align="start"
           >
-            <NRadioGroup @update:value="shard.setAutoMatchmakingRematchStrategy" />
+              <NPopselect
+                :options="queueTypeOptions"
+              />
           </SettingsRow>
-        </SettingsSection>
-        <SettingsSection>
-          <NSwitch @update:value="shard.setAutoReconnectEnabled" />
-          <NSwitch @update:value="shard.setAutoSendARAMTeamSideEnabled" />
-        </SettingsSection>
-      </div>
-    </NScrollbar>
-  </div>
 </template>
 <script setup lang="ts">
-const handleChangeInvitationStrategy = () => shard.setInvitationHandlingStrategies({})
+import { computed } from 'vue'
+const invitationStrategiesPopselectArray = computed(() => {
+  return Object.keys(store.settings.invitationHandlingStrategies)
+})
+
+const handleChangeInvitationStrategies = (value: string[]) => {
+  const newStrategies: Record<string, string> = {}
+
+  for (const strategy of value) {
+    if (store.settings.invitationHandlingStrategies[strategy]) {
+      newStrategies[strategy] = store.settings.invitationHandlingStrategies[strategy]
+    } else {
+      newStrategies[strategy] = 'ignore'
+    }
+  }
+
+  shard.setInvitationHandlingStrategies(newStrategies)
+}
+
+const { t } = useTranslation()
+
+const queueTypes = computed(() => {
+  return {
+    '<DEFAULT>': {
+      label: t('automation.gameflow.invitationHandlingStrategies.queueTypes.default'),
+      order: 0
+    },
+    RANKED_SOLO_5x5: {
+      label: t('queueTypes.RANKED_SOLO_5x5', { ns: 'common' }),
+      order: 100
+    },
+    RANKED_FLEX_SR: {
+      label: t('queueTypes.RANKED_FLEX_SR', { ns: 'common' }),
+      order: 110
+    },
+    NORMAL: {
+      label: t('queueTypes.NORMAL', { ns: 'common' }),
+      order: 200
+    },
+    ARAM_UNRANKED_5x5: {
+      label: t('queueTypes.ARAM_UNRANKED_5x5', { ns: 'common' }),
+      order: 300
+    },
+    KIWI: {
+      label: t('queueTypes.KIWI', { ns: 'common' }),
+      order: 310
+    },
+    CHERRY: {
+      label: t('queueTypes.CHERRY', { ns: 'common' }),
+      order: 400
+    },
+    URF: {
+      label: t('queueTypes.URF', { ns: 'common' }),
+      order: 500
+    },
+    NORMAL_TFT: {
+      label: t('queueTypes.NORMAL_TFT', { ns: 'common' }),
+      order: 600
+    },
+    RANKED_TFT: {
+      label: t('queueTypes.RANKED_TFT', { ns: 'common' }),
+      order: 610
+    },
+    RANKED_TFT_TURBO: {
+      label: t('queueTypes.RANKED_TFT_TURBO', { ns: 'common' }),
+      order: 620
+    },
+    RANKED_TFT_DOUBLE_UP: {
+      label: t('queueTypes.RANKED_TFT_DOUBLE_UP', { ns: 'common' }),
+      order: 630
+    }
+  }
+})
+
+const invitationStrategiesArray = computed(() => {
+  return Object.entries(store.settings.invitationHandlingStrategies)
+    .map(([queueType, strategy]) => {
+      return {
+        queueType,
+        strategy
+      }
+    })
+    .toSorted((a, b) => {
+      const aQueueTypeOrder = queueTypes[a.queueType] ? queueTypes[a.queueType].order : 0
+      const bQueueTypeOrder = queueTypes[b.queueType] ? queueTypes[b.queueType].order : 0
+
+      return aQueueTypeOrder - bQueueTypeOrder
+    })
+})
+
+const queueTypeOptions = computed(() => {
+  return Object.keys(queueTypes.value)
+    .map((key) => {
+      return {
+        value: key,
+        label: queueTypes.value[key].label
+      }
+    })
+    .toSorted((a, b) => {
+      return queueTypes.value[a.value].order - queueTypes.value[b.value].order
+    })
+})
+
+const handleChangeInvitationStrategy = (queueType: string, strategy: string) => {
+  const newObj = { ...store.settings.invitationHandlingStrategies }
+  newObj[queueType] = strategy
+  shard.setInvitationHandlingStrategies(newObj)
+}
 </script>`
   const native = config.plugins[0].transform(source, file).code
   assert.ok(native.includes(liveRows))
-  assert.match(native, /Automatic rematching.*unavailable in this version/)
-  assert.match(native, /本版本暂未支持自动重新匹配/)
-  assert.match(native, /const store = useAutoGameflowStore\(\)/)
-  assert.match(native, /const shard = useInstance\(AutoGameflowRenderer\)/)
-  assert.doesNotMatch(native, /setAutoMatchmakingRematchStrategy|setAutoReconnectEnabled|setAutoSendARAMTeamSideEnabled|setInvitationHandlingStrategies/)
-  assert.throws(() => config.plugins[0].transform(source.replace('shard.setAutoSendARAMTeamSideEnabled', ''), file), /Unexpected native gameflow options/)
+  assert.match(native, /control-full-line/)
+  assert.match(native, /:options="queueTypeOptions"/)
+  assert.match(native, /v-model:show="showQueuePicker"/)
+  const script = native.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '')
+    .replace('const { t } = useTranslation()', '')
+  const store = { settings: { invitationHandlingStrategies: {
+    KIWI: 'accept', NORMAL: 'decline', ARAM_UNRANKED_5x5: 'ignore', '<DEFAULT>': 'accept', OTHER: 'ignore'
+  } } }
+  let deactivate
+  const create = new Function('t', 'store', 'shard', 'computed', 'ref', 'onDeactivated',
+    stripTypeScriptTypes(script) + '\nreturn { showQueuePicker, invitationStrategiesArray, invitationStrategiesPopselectArray, queueTypeOptions, handleChangeInvitationStrategies, handleChangeInvitationStrategy }')
+  const ui = create(key => key, store,
+    { setInvitationHandlingStrategies: strategies => { store.settings.invitationHandlingStrategies = strategies } },
+    getter => ({ get value() { return getter() } }), value => ({ value }), fn => { deactivate = fn })
+  const queueKeys = ['<DEFAULT>', 'ARAM_UNRANKED_5x5', 'KIWI']
+  assert.deepEqual(ui.queueTypeOptions.value.map(s => s.value), queueKeys)
+  assert.deepEqual(ui.invitationStrategiesArray.value.map(s => s.queueType), queueKeys)
+  assert.deepEqual([...ui.invitationStrategiesPopselectArray.value].sort(), [...queueKeys].sort())
+  ui.handleChangeInvitationStrategies(['KIWI', '<DEFAULT>', 'NORMAL', 'bad'])
+  assert.deepEqual(store.settings.invitationHandlingStrategies, {
+    NORMAL: 'decline', OTHER: 'ignore', KIWI: 'accept', '<DEFAULT>': 'accept'
+  })
+  ui.handleChangeInvitationStrategy('KIWI', 'decline')
+  assert.equal(store.settings.invitationHandlingStrategies.NORMAL, 'decline')
+  assert.equal(store.settings.invitationHandlingStrategies.KIWI, 'decline')
+  ui.showQueuePicker.value = true
+  deactivate()
+  assert.equal(ui.showQueuePicker.value, false)
 })
 
-test('the miscellaneous automation tab explains unavailable reply and invitation actions', () => {
+test('away handling labels accurately describe paused automation in both locales', () => {
+  const plugin = createNativeRendererConfig({}, stagedSource, outDir).plugins[0]
+  const english = plugin.transform(`      label: Reject When Away
+      description: Automatically rejects lobby invitations when the game status is set to Away.`,
+    join(stagedSource,'src/shared/i18n/en/renderer/automation.yaml')).code
+  assert.match(english, /Pause When Away/)
+  assert.match(english, /Pauses automatic handling/)
+  const chinese = plugin.transform(`      label: 离开时拒绝邀请
+      description: 当游戏状态为离开时，将拒绝所有房间邀请`,
+    join(stagedSource,'src/shared/i18n/zh-CN/renderer/automation.yaml')).code
+  assert.match(chinese, /离开时暂停处理邀请/)
+  assert.match(chinese, /暂停自动处理房间邀请/)
+})
+
+test('the miscellaneous automation tab uses native friend state and keeps upstream replies and scheduling', async () => {
   const config = createNativeRendererConfig({}, stagedSource, outDir)
   const file = join(config.root, 'src-main-window/views/automation/AutoMisc.vue')
-  const source = `<template><NButton @click="save" /><NButton @click="invite" /></template>
+  const source = `<template>
+    <NSwitch @update:value="(v) => am.setAutoReplyEnabled(v)" />
+    <NCheckbox @update:checked="(v) => am.setAutoReplyEnableOnAway(v)" />
+    <NButton @click="handleSaveText" />
+    <NButton :disabled="!lcs.isConnected" @click="toggleInvitation(friend.puuid)" />
+</template>
 <script setup lang="ts">
-const save = async () => { await am.setAutoReplyText(tempText.value) }
-const invite = async () => { await ag.setFriendsToBeInvited(newList) }
+import { useSelfHostedLcuDataStore } from '@main-window/shards/self-hosted-lcu-data/store'
+import { computed, ref, watchEffect } from 'vue'
+const shs = useSelfHostedLcuDataStore()
+const sortedFriends = computed(() => {
+  return shs.friends.toSorted((a, b) => {
+    return 0
+  })
+})
+const isInLobby = computed(() => {
+  return lcs.lobby.lobby !== null
+})
+const isScheduled = (puuid: string) => ags.friendsToBeInvited.includes(puuid)
+const handleSaveText = async () => { await am.setAutoReplyText(tempText.value) }
+const toggleInvitation = async (puuid: string) => {
+  const currentList = [...ags.friendsToBeInvited]
+  if (isScheduled(puuid)) {
+    const newList = currentList.filter((p) => p !== puuid)
+    await ag.setFriendsToBeInvited(newList)
+  } else {
+    const newList = [...currentList, puuid]
+    await ag.setFriendsToBeInvited(newList)
+  }
+}
 </script>`
   const native = config.plugins[0].transform(source, file).code
-  assert.match(native, /Automatic private chat replies and scheduled friend invitations are unavailable/)
-  assert.match(native, /本版本暂未支持私聊自动回复及预约邀请好友/)
-  assert.match(native, /app.settings.locale.startsWith\('zh'\)/)
-  assert.doesNotMatch(native, /setAutoReplyText|setFriendsToBeInvited|@click/)
+  for (const setter of ['setAutoReplyText', 'setAutoReplyEnabled', 'setAutoReplyEnableOnAway', 'setFriendsToBeInvited']) {
+    assert.ok(native.includes(setter))
+  }
+  assert.doesNotMatch(native, /useSelfHostedLcuDataStore|shs\.friends|lcs\.lobby\.lobby/)
+  const script = native.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '')
+  const create = new Function(
+    'useInstance', 'AkariIpcRenderer', 'ref', 'computed', 'onActivated', 'onDeactivated', 'message',
+    'ags', 'ag', 'lcs', 't', stripTypeScriptTypes(script) + '\nreturn { sortedFriends, toggleInvitation }'
+  )
+  const calls = []
+  const ags = { canScheduleInvites: true, friends: [{ puuid: 'fixture' }], friendsToBeInvited: [] }
+  let activate
+  let deactivate
+  let finish
+  const ui = create(
+    () => ({ call: async (...args) => calls.push(args) }), Symbol('ipc'),
+    value => ({ value }), getter => ({ get value() { return getter() } }),
+    fn => { activate = fn }, fn => { deactivate = fn }, { error: () => {} },
+    ags, { setFriendsToBeInvited: async (list) => {
+      calls.push(list)
+      await new Promise(resolve => { finish = resolve })
+      ags.friendsToBeInvited = list
+    } }, { isConnected: true }, key => key
+  )
+  assert.deepEqual(ui.sortedFriends.value, [])
+  activate()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(ui.sortedFriends.value, ags.friends)
+  assert.deepEqual(calls, [['auto-gameflow-main', 'watchFriends', true]])
+  const invite = ui.toggleInvitation('fixture')
+  await ui.toggleInvitation('fixture')
+  assert.deepEqual(calls[1], ['fixture'])
+  assert.equal(calls.length, 2)
+  finish()
+  await invite
+  const cancel = ui.toggleInvitation('fixture')
+  assert.deepEqual(calls[2], [])
+  finish()
+  await cancel
+  deactivate()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(ui.sortedFriends.value, [])
+  assert.deepEqual(calls[3], ['auto-gameflow-main', 'watchFriends', false])
+
+  const store = join(stagedSource, 'src/renderer-shared/shards/auto-gameflow/store.ts')
+  const convertedStore = config.plugins[0].transform(
+    '  const friendsToBeInvited = shallowRef<string[]>([])\n  return {\n    friendsToBeInvited\n  }', store
+  ).code
+  assert.match(convertedStore, /const canScheduleInvites = ref\(false\)/)
+  assert.match(convertedStore, /friendsToBeInvited,\n    canScheduleInvites,\n    friends/)
+  const selfHosted = join(config.root, 'src-main-window/shards/self-hosted-lcu-data/index.ts')
+  const converted = config.plugins[0].transform(`import { watchFriendsUpdate } from './friends-watcher'
+    this._setupInAppScope.addSetupFn(() => watchFriendsUpdate())
+    this._setupInAppScope.addSetupFn(() => watchQueuesUpdate())
+`, selfHosted).code
+  assert.doesNotMatch(converted, /watchFriendsUpdate/)
+  assert.match(converted, /watchQueuesUpdate/)
 })
 
-test('Mini queue time reports actual elapsed, estimate and penalty without a legacy rematch cap', () => {
+test('Mini queue time reports actual elapsed, estimate, penalty and configured rematch cap', () => {
   const adapter = readFileSync(new URL('./mini-renderer.mjs', import.meta.url), 'utf8')
   const formatSource = adapter.match(/const formatMatchmakingSearchText = [\s\S]*?\n}/)?.[0]
   assert.ok(formatSource)
   const elapsed = { value: 5.2 }
   const wait = { value: 0 }
   const penalty = { value: 0 }
-  const format = new Function('elapsedQueueSeconds', 'penaltyTime', 'penaltyTotalTime', 't',
+  const agfs = { settings: { autoMatchmakingEnabled: false, autoMatchmakingRematchStrategy: 'never', autoMatchmakingRematchFixedDuration: 2 } }
+  const format = new Function('elapsedQueueSeconds', 'penaltyTime', 'penaltyTotalTime', 'agfs', 't',
     `${stripTypeScriptTypes(formatSource)}\nreturn formatMatchmakingSearchText`
-  )(elapsed, wait, penalty, () => 'Wait')
+  )(elapsed, wait, penalty, agfs, (key) => key.endsWith('atMost') ? 'At most' : 'Wait')
   assert.equal(format({ timeInQueue: 5, estimatedQueueTime: 20 }), '5.2 s / 20.0 s')
   assert.equal(format({ timeInQueue: 5 }), '5.2 s')
   elapsed.value = null
@@ -245,7 +462,14 @@ test('Mini queue time reports actual elapsed, estimate and penalty without a leg
   wait.value = 2
   penalty.value = 5
   assert.equal(format({ timeInQueue: 4 }), 'Wait 2 s (5 s)')
-  assert.doesNotMatch(formatSource, /autoMatchmakingRematch|atMost/)
+  agfs.settings.autoMatchmakingEnabled = true
+  agfs.settings.autoMatchmakingRematchStrategy = 'fixed-duration'
+  assert.equal(format({ timeInQueue: 4 }), 'Wait 2 s (5 s)')
+  wait.value = 0
+  penalty.value = 0
+  assert.equal(format({ timeInQueue: 1, estimatedQueueTime: 20 }), '1.0 s (At most 2 s) / 20.0 s')
+  agfs.settings.autoMatchmakingRematchStrategy = 'estimated-duration'
+  assert.equal(format({ timeInQueue: 1, estimatedQueueTime: 20 }), '1.0 s / 20.0 s')
 })
 
 test('the native Mini keeps the original lounge and champion-selection components', () => {

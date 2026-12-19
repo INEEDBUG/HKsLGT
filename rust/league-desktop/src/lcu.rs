@@ -7,6 +7,8 @@ use maxgamestudio_league_core::{
     auto_select::AutoSelectAction,
     resg::select_resg_champion,
 };
+#[path = "automation_lcu.rs"]
+pub(crate) mod automation_lcu;
 use reqwest::{redirect::Policy, Client, RequestBuilder, StatusCode};
 use rustls::pki_types::{pem::PemObject, CertificateDer};
 use rustls::{client::Resumption, crypto::ring, ClientConfig, RootCertStore};

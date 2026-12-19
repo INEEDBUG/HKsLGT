@@ -43,6 +43,12 @@ use tauri::{AppHandle, Manager};
 mod lcu_events;
 #[path = "post_game.rs"]
 mod post_game;
+#[path = "automation.rs"]
+mod automation;
+#[path = "lobby_automation.rs"]
+mod lobby_automation;
+#[path = "chat_automation.rs"]
+mod chat_automation;
 
 const CLIENT_DISCOVERY: &str = "league-client-ux-main";
 const SGP: &str = "sgp-main";
@@ -492,6 +498,7 @@ struct RuntimeState {
     aram_paused: bool,
     aram: AramSchedule,
     room_flow: RoomFlow,
+    automation: automation::Automation,
     post_game: post_game::PostGame,
     published_room: Value,
     published_draft: Value,
@@ -565,7 +572,7 @@ impl RuntimeState {
         publish_live_fields(
             app,
             room_flow::NAMESPACE,
-            self.room_flow.fields(),
+            self.automation.fields(self.room_flow.fields()),
             &mut self.published_room,
             &mut self.revision,
         );
@@ -640,6 +647,7 @@ impl RuntimeState {
     ) -> Option<crate::lcu::RoomAction> {
         let due = snapshot.observe_room(&mut self.room_flow);
         self.post_game.observe(&snapshot, Instant::now());
+        self.automation.observe(&snapshot, Instant::now(), epoch_millis());
         if self.snapshot.selection_owner() != snapshot.selection_owner() {
             self.aram.reset();
         }
@@ -744,6 +752,7 @@ pub(crate) struct ClientRuntime {
     wake: Arc<tokio::sync::Notify>,
     art_reads: tokio::sync::Semaphore,
     room_writes: tokio::sync::Mutex<()>,
+    automation_writer: Arc<tokio::sync::Mutex<()>>,
     post_game_writes: Arc<tokio::sync::Mutex<()>>,
     selection_writes: tokio::sync::Mutex<()>,
     ready_event_watch: Mutex<Option<ReadyEventWatch>>,
@@ -765,6 +774,7 @@ impl ClientRuntime {
             wake: Arc::new(tokio::sync::Notify::new()),
             art_reads: tokio::sync::Semaphore::new(4),
             room_writes: tokio::sync::Mutex::new(()),
+            automation_writer: Arc::new(tokio::sync::Mutex::new(())),
             post_game_writes: Arc::new(tokio::sync::Mutex::new(())),
             selection_writes: tokio::sync::Mutex::new(()),
             ready_event_watch: Mutex::new(None),
@@ -916,7 +926,7 @@ impl ClientRuntime {
     ) -> Result<Option<(u64, Value)>, &'static str> {
         let state = self.state.lock().map_err(|_| "客户端状态不可用。")?;
         if (namespace, name) == (room_flow::NAMESPACE, "state") {
-            return Ok(Some((state.revision, state.room_flow.fields())));
+            return Ok(Some((state.revision, state.automation.fields(state.room_flow.fields()))));
         }
         if (namespace, name) == (CLIENT, "gameData") {
             let mut fields = empty_game_data();
@@ -2259,6 +2269,7 @@ impl ClientRuntime {
                 .await;
         }
         if let Some(client) = candidate {
+            self.schedule_automation(app, client, generation);
             if let Some(turn) = self.post_game_turn(client.instance) {
                 let app = app.clone();
                 let client = Arc::clone(client);
@@ -2832,7 +2843,8 @@ pub(crate) async fn monitor(app: AppHandle) {
                     .accept
                     .then(|| runtime.next_ready_poll(now))
                     .flatten();
-                room.into_iter().chain(ready).chain(post_game).fold(interval, Duration::min)
+                room.into_iter().chain(ready).chain(post_game)
+                    .chain(state.automation.next_wake(now)).fold(interval, Duration::min)
             });
         let _ = tokio::time::timeout(interval, runtime.wake.notified()).await;
     }
@@ -2885,6 +2897,9 @@ fn publish_property(
     let event = format!("update-state-prop/{namespace}:{name}");
     let args = json!([key, value, { "action": "update", "raw": false, "revision": revision }]);
     for label in ["main", "aux", "opgg"] {
+        if namespace == room_flow::NAMESPACE && matches!(key, "friends" | "friendsToBeInvited" | "canScheduleInvites") && label != "main" {
+            continue;
+        }
         if let Some(window) = app.get_webview_window(label) {
             let _ = emit(&window, "mobx-utils-main", &event, args.clone());
         }

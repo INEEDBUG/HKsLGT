@@ -1,6 +1,17 @@
 use super::*;
 use serde_json::json;
 
+#[test]
+fn restored_strategy_values_reject_invalid_actions_and_durations() {
+    assert!(!valid_gameflow_setting("autoMatchmakingRematchFixedDuration", &json!(-1)));
+    assert!(!valid_gameflow_setting("autoMatchmakingRematchStrategy", &json!("always")));
+    assert!(!valid_gameflow_setting("invitationHandlingStrategies", &json!({"<DEFAULT>":"join"})));
+    for mode in ["fixed-duration", "estimated-duration", "never"] {
+        assert!(valid_gameflow_setting("autoMatchmakingRematchStrategy", &json!(mode)));
+    }
+    assert!(valid_gameflow_setting("invitationHandlingStrategies", &json!({"<DEFAULT>":"ignore","KIWI":"accept"})));
+}
+
 fn snapshot(
     phase: AuxPhase,
     queue: u64,

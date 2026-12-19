@@ -239,8 +239,10 @@ pub(super) struct Preference<'a> {
 impl Preference<'_> {
     fn valid(&self, value: &Value) -> bool {
         valid_setting(&self.default, value)
+            && (self.namespace != "auto-misc-main" || self.key != "autoReplyText"
+                || value.as_str().is_some_and(|s| s.len() <= 4096))
             && (self.namespace != crate::room_flow::NAMESPACE
-                || crate::room_flow::valid_number(self.key, value))
+                || crate::room_flow::valid_gameflow_setting(self.key, value))
     }
 
     pub(super) fn read(&self, db: &LeagueProfileDatabase) -> Result<Value, ProfileDatabaseError> {
@@ -284,6 +286,13 @@ fn valid_setting(default: &Value, value: &Value) -> bool {
 
 pub(super) fn resg_preferences(db: &LeagueProfileDatabase) -> Result<Value, ProfileDatabaseError> {
     Ok(settings(db, RESG_NAMESPACE)?.expect("known RESG settings"))
+}
+
+pub(super) fn automation_settings(db:&LeagueProfileDatabase) -> Result<(Value,Value),ProfileDatabaseError> {
+    Ok((
+        settings(db,crate::room_flow::NAMESPACE)?.expect("known gameflow settings"),
+        settings(db,"auto-misc-main")?.expect("known miscellaneous settings"),
+    ))
 }
 
 pub(super) fn room_options(

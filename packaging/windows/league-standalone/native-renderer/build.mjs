@@ -222,70 +222,6 @@ onMounted(() => {`
   ]
 ]
 
-function nativeAutoGameflow(source, file) {
-  const code = source.replaceAll('\r\n', '\n')
-  const legacyOptions = code.match(/          <SettingsRow\n            :label="t\('automation\.gameflow\.autoMatchmakingRematchStrategy\.label'\)"[\s\S]*?(?=      <\/div>\n    <\/NScrollbar>\n  <\/div>\n<\/template>)/)
-  const script = code.match(/<script setup lang="ts">[\s\S]*?<\/script>/)
-  if (!legacyOptions?.[0].includes('shard.setAutoSendARAMTeamSideEnabled') ||
-      !script?.[0].includes('const handleChangeInvitationStrategy =')) {
-    throw new Error(`Unexpected native gameflow options in ${file}`)
-  }
-  const template = replaceOnce(code, legacyOptions[0], `        </SettingsSection>
-        <p class="text-sm leading-6 text-black/60 dark:text-white/60">
-          {{ english
-            ? 'Automatic rematching, reconnecting, passing party leadership, handling invitations and ARAM team-side announcements are unavailable in this version.'
-            : '本版本暂未支持自动重新匹配、自动重连、自动移交队长、自动处理邀请及大乱斗阵营提示。' }}
-        </p>
-`, file)
-  return replaceOnce(template, script[0], `<script setup lang="ts">
-import SettingsRow from '@renderer-shared/components/SettingsRow.vue'
-import SettingsSection from '@renderer-shared/components/SettingsSection.vue'
-import { useInstance } from '@renderer-shared/shards'
-import { useAppCommonStore } from '@renderer-shared/shards/app-common/store'
-import { AutoGameflowRenderer } from '@renderer-shared/shards/auto-gameflow'
-import { useAutoGameflowStore } from '@renderer-shared/shards/auto-gameflow/store'
-import { TranslationComponent, useTranslation } from 'i18next-vue'
-import { NCheckbox, NInputNumber, NScrollbar, NSwitch } from 'naive-ui'
-import { computed } from 'vue'
-
-const store = useAutoGameflowStore()
-const shard = useInstance(AutoGameflowRenderer)
-const { t } = useTranslation()
-const app = useAppCommonStore()
-const english = computed(() => !app.settings.locale.startsWith('zh'))
-</script>`, file)
-}
-
-function nativeAutoMisc(source, file) {
-  if (!source.includes('am.setAutoReplyText(tempText.value)') ||
-      !source.includes('ag.setFriendsToBeInvited(newList)')) {
-    throw new Error(`Unexpected native miscellaneous automation options in ${file}`)
-  }
-  return `<template>
-  <div class="h-full w-full">
-    <NScrollbar class="relative h-full max-w-full">
-      <div class="mx-auto max-w-200 p-6">
-        <p class="text-sm leading-6 text-black/60 dark:text-white/60">
-          {{ english
-            ? 'Automatic private chat replies and scheduled friend invitations are unavailable in this version.'
-            : '本版本暂未支持私聊自动回复及预约邀请好友。' }}
-        </p>
-      </div>
-    </NScrollbar>
-  </div>
-</template>
-
-<script setup lang="ts">
-import { useAppCommonStore } from '@renderer-shared/shards/app-common/store'
-import { NScrollbar } from 'naive-ui'
-import { computed } from 'vue'
-
-const app = useAppCommonStore()
-const english = computed(() => !app.settings.locale.startsWith('zh'))
-</script>
-`
-}
-
 function nativeRendererPlugin(sourceRoot) {
   const stagedSourcePrefix = sourceRoot.replaceAll('\\', '/') + '/'
   const ipcDirectory = join(sourceRoot, 'src/renderer-shared/shards/ipc').replaceAll('\\', '/')
@@ -294,6 +230,138 @@ function nativeRendererPlugin(sourceRoot) {
   )
   const autoGameflow = `${stagedSourcePrefix}src/renderer/src-main-window/views/automation/AutoGameflow.vue`
   const autoMisc = `${stagedSourcePrefix}src/renderer/src-main-window/views/automation/AutoMisc.vue`
+  // Restore the upstream controls and use only the native, room-scoped friend state.
+  transforms.set(autoGameflow, [
+    ["import { computed } from 'vue'", "import { computed, onDeactivated, ref } from 'vue'"],
+    ['const invitationStrategiesPopselectArray = computed(() => {', `const showQueuePicker = ref(false)
+onDeactivated(() => { showQueuePicker.value = false })
+
+const invitationStrategiesPopselectArray = computed(() => {`],
+    ['                :options="queueTypeOptions"', '                v-model:show="showQueuePicker"\n                :options="queueTypeOptions"'],
+    ['return Object.keys(store.settings.invitationHandlingStrategies)', 'return Object.keys(store.settings.invitationHandlingStrategies).filter(key => Object.hasOwn(queueTypes.value, key))'],
+    ['  const newStrategies: Record<string, string> = {}', `  // Leave preferences for queues outside this application intact.
+  const newStrategies: Record<string, string> = Object.fromEntries(
+    Object.entries(store.settings.invitationHandlingStrategies).filter(([key]) => !Object.hasOwn(queueTypes.value, key))
+  )`],
+    ['  for (const strategy of value) {', '  for (const strategy of value) {\n    if (!Object.hasOwn(queueTypes.value, strategy)) continue'],
+    [`    RANKED_SOLO_5x5: {
+      label: t('queueTypes.RANKED_SOLO_5x5', { ns: 'common' }),
+      order: 100
+    },
+    RANKED_FLEX_SR: {
+      label: t('queueTypes.RANKED_FLEX_SR', { ns: 'common' }),
+      order: 110
+    },
+    NORMAL: {
+      label: t('queueTypes.NORMAL', { ns: 'common' }),
+      order: 200
+    },
+`, ''],
+    [`    },
+    CHERRY: {
+      label: t('queueTypes.CHERRY', { ns: 'common' }),
+      order: 400
+    },
+    URF: {
+      label: t('queueTypes.URF', { ns: 'common' }),
+      order: 500
+    },
+    NORMAL_TFT: {
+      label: t('queueTypes.NORMAL_TFT', { ns: 'common' }),
+      order: 600
+    },
+    RANKED_TFT: {
+      label: t('queueTypes.RANKED_TFT', { ns: 'common' }),
+      order: 610
+    },
+    RANKED_TFT_TURBO: {
+      label: t('queueTypes.RANKED_TFT_TURBO', { ns: 'common' }),
+      order: 620
+    },
+    RANKED_TFT_DOUBLE_UP: {
+      label: t('queueTypes.RANKED_TFT_DOUBLE_UP', { ns: 'common' }),
+      order: 630
+`, ''],
+    ['  return Object.entries(store.settings.invitationHandlingStrategies)\n    .map', '  return Object.entries(store.settings.invitationHandlingStrategies)\n    .filter(([key]) => Object.hasOwn(queueTypes.value, key))\n    .map'],
+    ["queueTypes[a.queueType] ? queueTypes[a.queueType].order", "queueTypes.value[a.queueType] ? queueTypes.value[a.queueType].order"],
+    ["queueTypes[b.queueType] ? queueTypes[b.queueType].order", "queueTypes.value[b.queueType] ? queueTypes.value[b.queueType].order"],
+    ['            :label-width="260"\n            align="start"', '            :label-width="260"\n            control-full-line\n            align="start"']
+  ])
+  transforms.set(`${stagedSourcePrefix}src/shared/i18n/en/renderer/automation.yaml`, [
+    ['      label: Reject When Away', '      label: Pause When Away'],
+    ['      description: Automatically rejects lobby invitations when the game status is set to Away.',
+      '      description: Pauses automatic handling of lobby invitations when the game status is set to Away.']
+  ])
+  transforms.set(`${stagedSourcePrefix}src/shared/i18n/zh-CN/renderer/automation.yaml`, [
+    ['      label: 离开时拒绝邀请', '      label: 离开时暂停处理邀请'],
+    ['      description: 当游戏状态为离开时，将拒绝所有房间邀请',
+      '      description: 当游戏状态为离开时，暂停自动处理房间邀请']
+  ])
+  const autoGameflowStore = `${stagedSourcePrefix}src/renderer-shared/shards/auto-gameflow/store.ts`
+  transforms.set(autoGameflowStore, [
+    ['  const friendsToBeInvited = shallowRef<string[]>([])', `  const friendsToBeInvited = shallowRef<string[]>([])
+  const canScheduleInvites = ref(false)
+  const friends = shallowRef<{
+    puuid: string
+    summonerId: number
+    gameName: string
+    gameTag: string
+    icon: number
+    availability: string
+  }[]>([])`],
+    ['    friendsToBeInvited\n', '    friendsToBeInvited,\n    canScheduleInvites,\n    friends\n']
+  ])
+  const selfHostedData = `${stagedSourcePrefix}src/renderer/src-main-window/shards/self-hosted-lcu-data/index.ts`
+  transforms.set(selfHostedData, [
+    ["import { watchFriendsUpdate } from './friends-watcher'\n", ''],
+    ['    this._setupInAppScope.addSetupFn(() => watchFriendsUpdate())\n', '']
+  ])
+  transforms.set(autoMisc, [
+    ["import { useSelfHostedLcuDataStore } from '@main-window/shards/self-hosted-lcu-data/store'", "import { AkariIpcRenderer } from '@renderer-shared/shards/ipc'"],
+    ["import { computed, ref, watchEffect } from 'vue'", "import { computed, onActivated, onDeactivated, ref, watchEffect } from 'vue'"],
+    ['const shs = useSelfHostedLcuDataStore()', `const ipc = useInstance(AkariIpcRenderer)
+const watchingFriends = ref(false)
+let watchRequest = Promise.resolve()
+const updateFriendWatch = (active: boolean) => {
+  watchingFriends.value = active
+  watchRequest = watchRequest.then(async () => {
+    try {
+      await ipc.call('auto-gameflow-main', 'watchFriends', active)
+    } catch {
+      if (active && watchingFriends.value) {
+        message.error(() => t('automation.misc.autoInvitation.unavailable'))
+      }
+    }
+  })
+}
+
+onActivated(() => updateFriendWatch(true))
+onDeactivated(() => updateFriendWatch(false))
+const invitationPending = ref(false)`],
+    ['return shs.friends.toSorted((a, b) => {', 'return (watchingFriends.value && ags.canScheduleInvites ? ags.friends : []).toSorted((a, b) => {'],
+    [':disabled="!lcs.isConnected"', ':disabled="!lcs.isConnected || !ags.canScheduleInvites || invitationPending"'],
+    ['return lcs.lobby.lobby !== null', 'return ags.canScheduleInvites'],
+    [`  const currentList = [...ags.friendsToBeInvited]
+  if (isScheduled(puuid)) {
+    const newList = currentList.filter((p) => p !== puuid)
+    await ag.setFriendsToBeInvited(newList)
+  } else {
+    const newList = [...currentList, puuid]
+    await ag.setFriendsToBeInvited(newList)
+  }`, `  if (invitationPending.value || !lcs.isConnected || !ags.canScheduleInvites) return
+  invitationPending.value = true
+  try {
+    const currentList = [...ags.friendsToBeInvited]
+    const newList = isScheduled(puuid)
+      ? currentList.filter((p) => p !== puuid)
+      : [...currentList, puuid]
+    await ag.setFriendsToBeInvited(newList)
+  } catch {
+    message.error(() => t('automation.misc.autoInvitation.unavailable'))
+  } finally {
+    invitationPending.value = false
+  }`]
+  ])
   registerChampionPicker(transforms, `${stagedSourcePrefix}src/renderer/src-main-window`)
   const appCommon = join(sourceRoot, 'src/renderer-shared/shards/app-common').replaceAll('\\', '/')
   // The standalone logo has no upstream easter egg. Loading its preference
@@ -656,8 +724,6 @@ const startNativeDrag = ${dragHandler}`
         }
         return { code: readFileSync(OPGG_COMPANION, 'utf8'), map: null }
       }
-      if (normalized === autoGameflow) return { code: nativeAutoGameflow(source, id), map: null }
-      if (normalized === autoMisc) return { code: nativeAutoMisc(source, id), map: null }
       const patches = transforms.get(normalized)
       let code = normalized.startsWith(`${stagedSourcePrefix}src/`) ? useMitIconImports(source) : source
       code = patchNativeMini(code, normalized, rendererRoot, replaceOnce)

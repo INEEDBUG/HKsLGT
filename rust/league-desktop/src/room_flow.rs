@@ -23,8 +23,13 @@ pub(crate) fn is_room_setting(key: &str) -> bool {
     )
 }
 
-pub(crate) fn valid_number(key: &str, value: &Value) -> bool {
+pub(crate) fn valid_gameflow_setting(key: &str, value: &Value) -> bool {
     match key {
+        "autoMatchmakingRematchStrategy" => matches!(value.as_str(), Some("never" | "fixed-duration" | "estimated-duration")),
+        "autoMatchmakingRematchFixedDuration" => value.as_f64().is_some_and(|n| n >= 1. && Duration::try_from_secs_f64(n).is_ok()),
+        "invitationHandlingStrategies" => value.as_object().is_some_and(|rules| rules.len() <= 512 && rules.iter().all(|(k,v)| {
+            !k.is_empty() && k.len() <= 128 && matches!(v.as_str(),Some("accept"|"decline"|"ignore"))
+        })),
         "autoAcceptDelaySeconds" | "autoMatchmakingDelaySeconds" => value
             .as_f64()
             .is_some_and(|value| Duration::try_from_secs_f64(value).is_ok()),
@@ -300,7 +305,6 @@ impl RoomFlow {
             "willAcceptAt": at(RoomAction::AcceptReadyCheck), "willSearchMatchAt": at(RoomAction::StartMatchmaking),
             "willSearchMatch": at(RoomAction::StartMatchmaking) >= 0,
             "activityStartStatus": self.sample.as_ref().filter(|_| !self.suspended).map_or("unavailable", |s| s.status(&self.options)),
-            "friendsToBeInvited": [],
         })
     }
 

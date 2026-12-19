@@ -63,6 +63,29 @@ struct Scene {
     post_game_writes: Vec<(String, Instant)>,
     future_session_reads_until_missing: Option<usize>,
     session_observations: Vec<(String, Option<u64>, Instant)>,
+    automation: Option<AutomationScene>,
+}
+
+const AUTOMATION_FRIEND: &str = "22222222-2222-4333-8444-555555555557";
+const AUTOMATION_PEER: &str = "fixture-peer@fixture";
+const AUTOMATION_ROOM: &str = "lol-champ-select-8521@fixture";
+
+#[derive(Default)]
+struct AutomationScene {
+    local_leader: bool,
+    friend_online: bool,
+    invitation_pending: bool,
+    search_elapsed: Option<f64>,
+    writes: Vec<(String, Value)>,
+}
+
+impl AutomationScene {
+    fn enable() -> Self {
+        Self {
+            local_leader: true,
+            ..Default::default()
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -641,7 +664,9 @@ fn serve_http<S: Read + Write>(
         } else {
             "CLASSIC"
         };
-        if method == "POST" {
+        if let Some(result) = automation_response(&mut scene, method, path, &body) {
+            result
+        } else if method == "POST" {
             match path {
                 "/lol-matchmaking/v1/ready-check/accept" => {
                     scene.posts.push(started_at);
@@ -715,7 +740,9 @@ fn serve_http<S: Read + Write>(
                             });
                     let game_id = (!incomplete).then_some(scene.game_id);
                     let phase = scene.phase.clone();
-                    scene.session_observations.push((phase, game_id, started_at));
+                    scene
+                        .session_observations
+                        .push((phase, game_id, started_at));
                     let queue_id = scene.flow_queue_override.unwrap_or(scene.queue_id);
                     if incomplete {
                         json!({"phase":scene.phase,"gameData":{"isCustomGame":false,"queue":{"id":queue_id,"gameMode":mode,"type":mode}}})
@@ -780,6 +807,123 @@ fn serve_http<S: Read + Write>(
     )?;
     stream.write_all(&response)?;
     stream.flush()
+}
+
+fn automation_response(
+    scene: &mut Scene,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> Option<(u16, Value)> {
+    let phase = scene.phase.as_str();
+    let queue = scene.queue_id;
+    let game = scene.game_id;
+    let automation = scene.automation.as_mut()?;
+    let mode = if queue == 450 { "ARAM" } else { "CLASSIC" };
+    let payload = if method == "GET" {
+        match path {
+            "/lol-chat/v1/me" => json!({"puuid":PLAYER,"summonerId":41,"platformId":"NA1",
+                "id":"fixture-owner@fixture","availability":"away"}),
+            "/lol-chat/v1/friends" => json!([{"puuid":AUTOMATION_FRIEND,"summonerId":43,
+                "gameName":"Fixture friend","gameTag":"NA1",
+                "availability":if automation.friend_online {"chat"} else {"offline"}}]),
+            "/lol-lobby/v2/lobby" if matches!(phase, "Lobby" | "Matchmaking") => json!({
+                "partyId":"fixture-party","gameConfig":{"queueId":queue,"gameMode":mode,"isCustom":false},
+                "localMember":{"puuid":PLAYER,"summonerId":41,"isLeader":automation.local_leader,
+                    "allowedInviteOthers":true},
+                "members":[
+                    {"puuid":PLAYER,"summonerId":41,"isLeader":automation.local_leader,
+                        "ready":true,"isSpectator":false},
+                    {"puuid":HONOR_TARGET,"summonerId":42,"isLeader":!automation.local_leader,
+                        "ready":true,"isSpectator":false}
+                ], "invitations":[]
+            }),
+            "/lol-lobby/v2/lobby" => return Some((404, Value::Null)),
+            "/lol-matchmaking/v1/search"
+                if phase == "Matchmaking" && automation.search_elapsed.is_some() =>
+            {
+                json!({"queueId":queue,"searchState":"Searching","isCurrentlyInQueue":true,
+                    "timeInQueue":automation.search_elapsed,"estimatedQueueTime":2,
+                    "lowPriorityData":{"penaltyTime":3}})
+            }
+            "/lol-lobby/v2/received-invitations" => {
+                if automation.invitation_pending {
+                    json!([{"invitationId":"fixture-invite","state":"Pending","canAcceptInvitation":true,
+                    "gameConfig":{"queueId":450,"isCustom":false,"inviteGameType":"ARAM_UNRANKED_5x5"}}])
+                } else {
+                    json!([])
+                }
+            }
+            "/lol-chat/v1/conversations" => {
+                if phase == "ChampSelect" {
+                    json!([{"id":AUTOMATION_ROOM,"type":"championSelect"}])
+                } else {
+                    json!([])
+                }
+            }
+            "/lol-champ-select/v1/session" if phase == "ChampSelect" => json!({
+                "gameId":game,"queueId":queue,"isCustomGame":false,"isSpectating":false,
+                "benchEnabled":true,"localPlayerCellId":0,
+                "myTeam":[{"puuid":PLAYER,"summonerId":41,"cellId":0,"team":1,"championId":22}],
+                "chatDetails":{"multiUserChatId":AUTOMATION_ROOM},
+                "timer":{"phase":"FINALIZATION","adjustedTimeLeftInPhase":15000}
+            }),
+            "/lol-champ-select/v1/current-champion" if phase == "ChampSelect" => json!(22),
+            _ => return None,
+        }
+    } else if method == "POST" {
+        let payload = serde_json::from_slice::<Value>(body).unwrap_or(Value::Null);
+        let valid = match path {
+            "/lol-lobby/v2/lobby/members/42/promote" => {
+                let valid = phase == "Lobby" && queue == 450 && automation.local_leader;
+                if valid {
+                    automation.local_leader = false;
+                }
+                valid
+            }
+            "/lol-lobby/v2/lobby/invitations" => {
+                phase == "Lobby"
+                    && queue == 450
+                    && automation.friend_online
+                    && payload == json!([{"toSummonerId":43}])
+            }
+            "/lol-lobby/v2/received-invitations/fixture-invite/accept" => {
+                let valid = phase == "Lobby" && queue == 450 && automation.invitation_pending;
+                if valid {
+                    automation.invitation_pending = false;
+                }
+                valid
+            }
+            "/lol-gameflow/v1/reconnect" => phase == "Reconnect" && queue == 450 && game > 0,
+            _ if path == format!("/lol-chat/v1/conversations/{AUTOMATION_PEER}/messages") => {
+                payload["type"] == "chat" && payload["body"] == "Fixture reply"
+            }
+            _ if path == format!("/lol-chat/v1/conversations/{AUTOMATION_ROOM}/messages") => {
+                phase == "ChampSelect"
+                    && queue == 450
+                    && game == 8521
+                    && payload["type"] == "celebration"
+                    && payload["body"]
+                        .as_str()
+                        .is_some_and(|body| body.contains("蓝色方"))
+            }
+            _ => return None,
+        };
+        automation.writes.push((path.to_owned(), payload));
+        return Some((if valid { 204 } else { 409 }, json!({})));
+    } else if method == "DELETE" && path == "/lol-lobby/v2/lobby/matchmaking/search" {
+        let valid = phase == "Matchmaking"
+            && queue == 450
+            && automation.local_leader
+            && automation
+                .search_elapsed
+                .is_some_and(|elapsed| elapsed >= 5.0);
+        automation.writes.push((path.to_owned(), Value::Null));
+        return Some((if valid { 204 } else { 409 }, json!({})));
+    } else {
+        return None;
+    };
+    Some((200, payload))
 }
 
 fn app_with_runtime(fixture: &ReadyFixture) -> (tauri::App, Arc<LocalClient>) {
@@ -885,6 +1029,361 @@ async fn wait_for_request_count(
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     fixture.request_count(fragment) >= minimum
+}
+
+async fn wait_for_room_status(
+    app: &tauri::App,
+    timeout: Duration,
+    predicate: impl Fn(&Value) -> bool,
+) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if app
+            .state::<ClientRuntime>()
+            .state
+            .lock()
+            .is_ok_and(|state| predicate(&state.published_room))
+        {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[test]
+#[ignore = "requires a disposable Windows desktop runner; exercises native automation over loopback TLS and WAMP"]
+fn lobby_and_chat_automations_use_verified_routes_and_claim_writes_once() {
+    let fixture = ReadyFixture::start(440);
+    fixture.scene.lock().unwrap().automation = Some(AutomationScene::enable());
+    let (app, _client) = app_with_runtime_options(&fixture, RoomOptions::default());
+    let runtime = app.state::<ClientRuntime>();
+    runtime
+        .replace_automation(
+            app.handle(),
+            json!({
+                "autoSkipLeaderEnabled":true,
+                "autoHandleInvitationsEnabled":true,
+                "invitationHandlingStrategies":{"ARAM_UNRANKED_5x5":"accept"},
+                "autoSendARAMTeamSideEnabled":true,
+                "autoSendARAMTeamSideVisibleToTeam":false
+            }),
+            json!({
+                "autoReplyEnabled":true,"autoReplyEnableOnAway":true,"autoReplyText":"Fixture reply"
+            }),
+        )
+        .unwrap();
+    let handle = app.handle().clone();
+    tauri::async_runtime::block_on(async {
+        consume_startup_refresh(&app).await;
+        let monitor = tauri::async_runtime::spawn(monitor(handle));
+        assert!(wait_for_lobby(&app, &fixture).await);
+        assert!(fixture.wait_subscribed(Duration::from_secs(3)).await);
+        let timeout = Duration::from_secs(6);
+        let promote = "POST /lol-lobby/v2/lobby/members/42/promote";
+        let invite = "POST /lol-lobby/v2/lobby/invitations";
+        let accept = "POST /lol-lobby/v2/received-invitations/fixture-invite/accept";
+        let reply = format!("POST /lol-chat/v1/conversations/{AUTOMATION_PEER}/messages");
+        let announce = format!("POST /lol-chat/v1/conversations/{AUTOMATION_ROOM}/messages");
+
+        // Wrong queue cannot trigger leadership transfer, even with all flags on.
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        assert_eq!(
+            fixture.request_count(promote),
+            0,
+            "{:?}",
+            fixture.request_trace()
+        );
+
+        fixture.scene.lock().unwrap().queue_id = 450;
+        fixture.emit_phase("Lobby");
+        assert!(
+            wait_for_request_count(&fixture, &format!("{promote} -> 204"), 1, timeout).await,
+            "{:?}",
+            fixture.request_trace()
+        );
+
+        runtime.watch_friends(app.handle(), true).unwrap();
+        assert!(
+            wait_for_request_count(&fixture, "GET /lol-chat/v1/friends -> 200", 1, timeout).await
+        );
+        assert!(
+            wait_for_room_status(&app, timeout, |fields| {
+                fields["canScheduleInvites"] == true
+                    && fields["friends"].as_array().is_some_and(|rows| {
+                        rows.iter().any(|row| {
+                            row["puuid"] == AUTOMATION_FRIEND && row["availability"] == "offline"
+                        })
+                    })
+            })
+            .await,
+            "friend picker did not publish the offline roster"
+        );
+        runtime
+            .schedule_friends(app.handle(), vec![AUTOMATION_FRIEND.to_owned()])
+            .unwrap();
+        assert!(
+            wait_for_room_status(&app, timeout, |fields| {
+                fields["friendsToBeInvited"] == json!([AUTOMATION_FRIEND])
+            })
+            .await,
+            "scheduled friend did not appear in room state"
+        );
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        assert_eq!(
+            fixture.request_count(invite),
+            0,
+            "offline friend unexpectedly invited"
+        );
+
+        fixture
+            .scene
+            .lock()
+            .unwrap()
+            .automation
+            .as_mut()
+            .unwrap()
+            .friend_online = true;
+        fixture.emit(WsEvent {
+            event_type: "Update",
+            uri: "/lol-chat/v1/friends/fixture-friend",
+            data: json!({"puuid":AUTOMATION_FRIEND,"summonerId":43,"availability":"chat"}),
+        });
+        assert!(
+            wait_for_request_count(&fixture, &format!("{invite} -> 204"), 1, timeout).await,
+            "{:?}",
+            fixture.request_trace()
+        );
+        assert!(
+            wait_for_room_status(&app, timeout, |fields| {
+                fields["friendsToBeInvited"] == json!([])
+            })
+            .await,
+            "completed invite was left scheduled"
+        );
+
+        fixture
+            .scene
+            .lock()
+            .unwrap()
+            .automation
+            .as_mut()
+            .unwrap()
+            .invitation_pending = true;
+        fixture.emit(WsEvent {
+            event_type: "Create",
+            uri: "/lol-lobby/v2/received-invitations/fixture-invite",
+            data: json!({
+                "invitationId":"fixture-invite","state":"Pending","canAcceptInvitation":true,
+                "gameConfig":{"queueId":450,"inviteGameType":"ARAM_UNRANKED_5x5"}
+            }),
+        });
+        assert!(
+            wait_for_request_count(&fixture, &format!("{accept} -> 204"), 1, timeout).await,
+            "{:?}",
+            fixture.request_trace()
+        );
+
+        let incoming = WsEvent {
+            event_type: "Create",
+            uri: "/lol-chat/v1/conversations/fixture-peer%40fixture/messages/fixture-message",
+            data: json!({"id":"fixture-message","type":"chat","isHistorical":false,
+                "body":"Fixture hello","fromId":AUTOMATION_PEER,"fromSummonerId":99}),
+        };
+        fixture.emit(incoming.clone());
+        fixture.emit(incoming.clone());
+        assert!(
+            wait_for_request_count(&fixture, &format!("{reply} -> 204"), 1, timeout).await,
+            "{:?}",
+            fixture.request_trace()
+        );
+        fixture.emit(incoming);
+
+        {
+            let mut scene = fixture.scene.lock().unwrap();
+            scene.phase = "ChampSelect".into();
+            scene.game_id = 8521;
+        }
+        fixture.emit_phase("ChampSelect");
+        assert!(wait_for_phase(&app, "ChampSelect", timeout).await);
+        assert!(
+            wait_for_request_count(&fixture, &format!("{announce} -> 204"), 1, timeout).await,
+            "{:?}",
+            fixture.request_trace()
+        );
+        fixture.emit_phase("ChampSelect");
+        // Let one more ordinary polling interval elapse to catch duplicate writes.
+        tokio::time::sleep(Duration::from_millis(2200)).await;
+        for route in [promote, invite, accept, &reply, &announce] {
+            assert_eq!(
+                fixture.request_count(route),
+                1,
+                "Unexpected duplicate: {route}"
+            );
+        }
+        let scene = fixture.scene.lock().unwrap();
+        let writes = &scene.automation.as_ref().unwrap().writes;
+        assert_eq!(writes.len(), 5);
+        assert!(writes
+            .iter()
+            .any(|(path, body)| path.ends_with("/invitations")
+                && body == &json!([{"toSummonerId":43}])));
+        assert!(writes
+            .iter()
+            .any(|(path, body)| path.contains(AUTOMATION_ROOM)
+                && body["type"] == "celebration"
+                && body["isHistorical"] == false));
+        monitor.abort();
+    });
+}
+
+#[test]
+#[ignore = "requires a disposable Windows desktop runner; verifies penalty-adjusted rematch and delayed reconnect over TLS"]
+fn rematch_and_reconnect_wait_for_their_deadlines_and_send_once() {
+    let fixture = ReadyFixture::start(450);
+    fixture.scene.lock().unwrap().automation = Some(AutomationScene::enable());
+    let (app, _client) = app_with_runtime_options(&fixture, RoomOptions::default());
+    app.state::<ClientRuntime>()
+        .replace_automation(
+            app.handle(),
+            json!({
+                "autoMatchmakingRematchStrategy":"fixed-duration",
+                "autoMatchmakingRematchFixedDuration":2,
+                "autoReconnectEnabled":true
+            }),
+            json!({}),
+        )
+        .unwrap();
+    let handle = app.handle().clone();
+    tauri::async_runtime::block_on(async {
+        consume_startup_refresh(&app).await;
+        let monitor = tauri::async_runtime::spawn(monitor(handle));
+        assert!(wait_for_lobby(&app, &fixture).await);
+        assert!(fixture.wait_subscribed(Duration::from_secs(3)).await);
+        let timeout = Duration::from_secs(6);
+        let cancel = "DELETE /lol-lobby/v2/lobby/matchmaking/search";
+        let reconnect = "POST /lol-gameflow/v1/reconnect";
+
+        {
+            let mut scene = fixture.scene.lock().unwrap();
+            scene.phase = "Matchmaking".into();
+            scene.automation.as_mut().unwrap().search_elapsed = Some(1.0);
+        }
+        fixture.emit_phase("Matchmaking");
+        assert!(wait_for_phase(&app, "Matchmaking", timeout).await);
+        assert!(
+            wait_for_request_count(
+                &fixture,
+                "GET /lol-matchmaking/v1/search -> 200",
+                1,
+                timeout
+            )
+            .await
+        );
+        tokio::time::sleep(Duration::from_millis(2200)).await;
+        assert_eq!(fixture.request_count(cancel), 0);
+
+        // The elapsed queue timer includes a three-second low-priority penalty.
+        fixture
+            .scene
+            .lock()
+            .unwrap()
+            .automation
+            .as_mut()
+            .unwrap()
+            .search_elapsed = Some(4.5);
+        let sampled = fixture.request_count("GET /lol-matchmaking/v1/search -> 200");
+        assert!(
+            wait_for_request_count(
+                &fixture,
+                "GET /lol-matchmaking/v1/search -> 200",
+                sampled + 1,
+                timeout
+            )
+            .await
+        );
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        assert_eq!(
+            fixture.request_count(cancel),
+            0,
+            "rematch cancelled before penalty-adjusted deadline"
+        );
+
+        fixture
+            .scene
+            .lock()
+            .unwrap()
+            .automation
+            .as_mut()
+            .unwrap()
+            .search_elapsed = Some(5.5);
+        assert!(
+            wait_for_request_count(&fixture, &format!("{cancel} -> 204"), 1, timeout).await,
+            "{:?}",
+            fixture.request_trace()
+        );
+        // Keep Matchmaking and unchanged elapsed time to detect repeated DELETEs.
+        tokio::time::sleep(Duration::from_millis(2200)).await;
+        assert_eq!(fixture.request_count(cancel), 1);
+
+        let reconnect_started = Instant::now();
+        {
+            let mut scene = fixture.scene.lock().unwrap();
+            scene.phase = "Reconnect".into();
+            scene.game_id = 8522;
+        }
+        fixture.emit_phase("Reconnect");
+        assert!(wait_for_phase(&app, "Reconnect", timeout).await);
+        assert!(
+            wait_for_room_status(&app, timeout, |fields| {
+                fields["willReconnectAt"]
+                    .as_i64()
+                    .is_some_and(|deadline| deadline > 0)
+            })
+            .await,
+            "reconnect countdown was not published"
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(
+            fixture.request_count(reconnect),
+            0,
+            "reconnect fired immediately"
+        );
+        assert!(
+            wait_for_request_count(
+                &fixture,
+                &format!("{reconnect} -> 204"),
+                1,
+                Duration::from_secs(15)
+            )
+            .await,
+            "{:?}",
+            fixture.request_trace()
+        );
+        assert!(
+            wait_for_room_status(&app, timeout, |fields| fields["willReconnectAt"] == -1).await
+        );
+        tokio::time::sleep(Duration::from_millis(2200)).await;
+        assert_eq!(
+            fixture.request_count(reconnect),
+            1,
+            "same reconnect game triggered twice"
+        );
+        let scene = fixture.scene.lock().unwrap();
+        let attempt = scene
+            .request_times
+            .iter()
+            .find(|(route, _)| route == reconnect)
+            .unwrap()
+            .1;
+        assert!(
+            attempt.duration_since(reconnect_started) >= Duration::from_secs(10),
+            "reconnect reached LCU before its ten-second delay"
+        );
+        monitor.abort();
+    });
 }
 
 #[test]
@@ -1024,7 +1523,11 @@ fn ready_check_rejects_conflicting_flow_and_lobby_queue_numbers() {
     let mut fixture = ReadyFixture::start(2400);
     let (app, _client) = app_with_runtime_options(
         &fixture,
-        RoomOptions { accept: true, accept_delay: Duration::ZERO, ..Default::default() },
+        RoomOptions {
+            accept: true,
+            accept_delay: Duration::ZERO,
+            ..Default::default()
+        },
     );
     let app_handle = app.handle().clone();
     tauri::async_runtime::block_on(async {
@@ -1042,14 +1545,20 @@ fn ready_check_rejects_conflicting_flow_and_lobby_queue_numbers() {
         fixture.emit_phase("ReadyCheck");
         fixture.emit_ready("None");
         assert!(wait_for_phase(&app, "ReadyCheck", Duration::from_secs(1)).await);
-        for path in ["/lol-gameflow/v1/session", "/lol-matchmaking/v1/ready-check"] {
+        for path in [
+            "/lol-gameflow/v1/session",
+            "/lol-matchmaking/v1/ready-check",
+        ] {
             assert!(fixture
                 .wait_for_request_after(path, started, Duration::from_secs(1))
                 .await
                 .is_some());
         }
         assert!(
-            fixture.receive_post(Duration::from_millis(750)).await.is_none(),
+            fixture
+                .receive_post(Duration::from_millis(750))
+                .await
+                .is_none(),
             "conflicting queue numbers must not authorize an automatic accept"
         );
 
@@ -1453,16 +1962,25 @@ fn an_answered_ready_check_can_be_reused_after_a_teammate_times_out() {
         // The resource is reused, and the new notice gets ahead of the direct response.
         fixture.emit_ready("None");
         fixture.emit_ready("None");
-        assert!(fixture.receive_post(Duration::from_millis(140)).await.is_none());
+        assert!(fixture
+            .receive_post(Duration::from_millis(140))
+            .await
+            .is_none());
         fixture.requeue_ready_check_without_phase_change();
         let started = Instant::now();
         let second = fixture
             .receive_post(Duration::from_millis(950))
             .await
             .expect("the confirmed new Pending response should rearm one acceptance");
-        println!("Reused ready-check resource accepted in {:?}", second - started);
+        println!(
+            "Reused ready-check resource accepted in {:?}",
+            second - started
+        );
         fixture.emit_ready("None");
-        assert!(fixture.receive_post(Duration::from_millis(230)).await.is_none());
+        assert!(fixture
+            .receive_post(Duration::from_millis(230))
+            .await
+            .is_none());
         assert_eq!(fixture.post_count(), 2);
         monitor.abort();
     });
@@ -1488,7 +2006,10 @@ fn second_ready_check_retries_when_the_requeue_event_beats_http_gameflow() {
         // Only search and the event have advanced. The fresh phase still disallows accepting.
         fixture.scene.lock().unwrap().response = "None".into();
         fixture.emit_ready("None");
-        assert!(fixture.receive_post(Duration::from_millis(180)).await.is_none());
+        assert!(fixture
+            .receive_post(Duration::from_millis(180))
+            .await
+            .is_none());
 
         // The phase endpoint catches up without an additional WebSocket event.
         fixture.requeue_ready_check_without_phase_change();
@@ -1497,8 +2018,14 @@ fn second_ready_check_retries_when_the_requeue_event_beats_http_gameflow() {
             .receive_post(Duration::from_millis(950))
             .await
             .expect("early pending event must lead to one fresh retry before the normal poll");
-        println!("Second ready check accepted after HTTP caught up in {:?}", second - started);
-        assert!(fixture.receive_post(Duration::from_millis(230)).await.is_none());
+        println!(
+            "Second ready check accepted after HTTP caught up in {:?}",
+            second - started
+        );
+        assert!(fixture
+            .receive_post(Duration::from_millis(230))
+            .await
+            .is_none());
         assert_eq!(fixture.post_count(), 2);
         monitor.abort();
     });

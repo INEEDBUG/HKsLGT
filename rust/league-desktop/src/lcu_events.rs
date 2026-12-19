@@ -153,6 +153,8 @@ pub(super) enum ReadyHttpRead {
 
 #[derive(Default)]
 pub(super) struct ReadyEventDeduper {
+    reply_owner: Option<String>,
+    incoming: std::collections::VecDeque<(Instant,super::chat_automation::IncomingMessage)>,
     phase: Option<String>,
     ready_pending: bool,
     seen_ready: bool,
@@ -195,11 +197,34 @@ enum PostGameResource {
 }
 
 impl ReadyEventDeduper {
+    pub(super) fn listen_for_replies(&mut self, player: Option<&str>) -> bool {
+        if self.reply_owner.as_deref() != player {
+            self.reply_owner = player.map(str::to_owned);
+            self.incoming.clear();
+        }
+        self.incoming.retain(|(at,_)| at.elapsed() < Duration::from_secs(10));
+        !self.incoming.is_empty()
+    }
+
+    pub(super) fn take_messages(&mut self, player:&str) -> Vec<super::chat_automation::IncomingMessage> {
+        if self.reply_owner.as_deref() != Some(player) {return vec![]}
+        self.incoming.drain(..).filter(|(at,_)|at.elapsed()<Duration::from_secs(10)).map(|(_,event)|event).collect()
+    }
+
+    fn new_message(&self, text:&str) -> Option<super::chat_automation::IncomingMessage> {
+        self.reply_owner.as_ref()?;
+        if text.len()>32*1024 || !text.contains("/lol-chat/v1/conversations/") {return None}
+        let event:Value=serde_json::from_str(text).ok()?;
+        if event[0]!=8 || event[1]!=EVENT_TOPIC {return None}
+        let payload=&event[2];
+        super::chat_automation::IncomingMessage::from_event(payload["uri"].as_str()?,payload["eventType"].as_str()?,&payload["data"])
+    }
     pub(super) fn current(&self) -> ReadyRound {
         self.round
     }
 
     fn socket_lost(&mut self) -> bool {
+        self.incoming.clear();
         self.phase = None;
         self.ready_pending = false;
         self.reopen_after_disconnect = self.round.closed;
@@ -293,6 +318,11 @@ impl ReadyEventDeduper {
     }
 
     fn observe(&mut self, text: &str) -> Option<EventWake> {
+        if let Some(message)=self.new_message(text) {
+            if self.incoming.len() >= 16 {self.incoming.pop_front();}
+            self.incoming.push_back((Instant::now(),message));
+            return Some(EventWake{immediate:true,..Default::default()});
+        }
         let Some(signal) = parse_event(text) else {
             return None;
         };
@@ -642,6 +672,25 @@ mod tests {
     fn typed_event(uri: &str, event_type: &str, data: serde_json::Value) -> String {
         serde_json::json!([8,"OnJsonApiEvent",{"uri":uri,"eventType":event_type,"data":data}])
             .to_string()
+    }
+
+    #[test]
+    fn queued_private_messages_are_discarded_on_owner_change_disable_or_socket_loss() {
+        let mut state = ReadyEventDeduper::default();
+        let event = typed_event("/lol-chat/v1/conversations/peer%40fixture/messages/m1","Create",
+            serde_json::json!({"id":"m1","fromId":"peer@fixture","fromSummonerId":99,
+                "body":"test","type":"chat","isHistorical":false}));
+        assert!(state.observe(&event).is_none());
+        assert!(!state.listen_for_replies(Some("player")));
+        assert!(state.observe(&event).is_some());
+        assert!(!state.listen_for_replies(Some("other")));
+        assert!(state.take_messages("other").is_empty());
+        assert!(state.observe(&event).is_some());
+        state.socket_lost();
+        assert!(state.take_messages("other").is_empty());
+        assert!(state.observe(&event).is_some());
+        assert!(!state.listen_for_replies(None));
+        assert!(state.take_messages("other").is_empty());
     }
 
     #[test]

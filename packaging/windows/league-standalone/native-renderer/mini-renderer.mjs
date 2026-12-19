@@ -251,7 +251,11 @@ const formatMatchmakingSearchText = (search: NonNullable<typeof lcs.matchmaking.
     const remaining = t('auxWindow.lounge.panel.wait') + ' ' + Number(wait.toFixed(1)) + ' s'
     return penalty != null && penalty > 0 ? remaining + ' (' + Number(penalty.toFixed(1)) + ' s)' : remaining
   }
-  return elapsed + (search.estimatedQueueTime == null ? '' : ' / ' + search.estimatedQueueTime.toFixed(1) + ' s')
+  const cap = agfs.settings.autoMatchmakingEnabled &&
+    agfs.settings.autoMatchmakingRematchStrategy === 'fixed-duration'
+    ? ' (' + t('auxWindow.lounge.panel.atMost') + ' ' + agfs.settings.autoMatchmakingRematchFixedDuration + ' s)'
+    : ''
+  return elapsed + cap + (search.estimatedQueueTime == null ? '' : ' / ' + search.estimatedQueueTime.toFixed(1) + ' s')
 }
 `],
   'components/ChampSelectOperations.vue': ['const dodgeLoop = async () =>', `

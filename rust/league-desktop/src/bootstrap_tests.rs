@@ -134,6 +134,50 @@ fn restores_renderer_and_companion_preferences_from_existing_keys() {
 }
 
 #[test]
+fn automation_prefs_reopen_original_names_and_reject_invalid_overwrites() {
+    let profile = ProfileFixture::new();
+    let flow = crate::room_flow::NAMESPACE;
+    let misc = "auto-misc-main";
+    let saved = [
+        (flow, "autoMatchmakingRematchStrategy", json!("estimated-duration")),
+        (flow, "autoMatchmakingRematchFixedDuration", json!(48)),
+        (flow, "autoReconnectEnabled", json!(true)),
+        (flow, "autoSkipLeaderEnabled", json!(true)),
+        (flow, "autoHandleInvitationsEnabled", json!(true)),
+        (flow, "rejectInvitationWhenAway", json!(true)),
+        (flow, "invitationHandlingStrategies", json!({"<DEFAULT>":"ignore","KIWI":"accept","NORMAL":"decline"})),
+        (flow, "autoSendARAMTeamSideEnabled", json!(true)),
+        (flow, "autoSendARAMTeamSideVisibleToTeam", json!(true)),
+        (misc, "autoReplyEnabled", json!(true)),
+        (misc, "autoReplyEnableOnAway", json!(true)),
+        (misc, "autoReplyText", json!("测试稍后回复")),
+    ];
+    {
+        let db = profile.open();
+        let (game, other) = automation_settings(&db).unwrap();
+        assert_eq!(game["autoMatchmakingRematchStrategy"], "never");
+        assert_eq!(other["autoReplyEnabled"], false);
+        for (namespace, key, value) in &saved {
+            backend_pref(namespace, key).unwrap().write(&db, value).unwrap();
+        }
+        for (namespace,key,bad) in [
+            (flow,"invitationHandlingStrategies",json!({"KIWI":"force"})),
+            (flow,"autoReconnectEnabled",json!("true")),
+            (misc,"autoReplyText",json!("x".repeat(4097))),
+        ] {
+            assert!(backend_pref(namespace,key).unwrap().write(&db,&bad).is_err());
+        }
+    }
+    let db = profile.open();
+    let (game, other) = automation_settings(&db).unwrap();
+    for (namespace,key,expected) in saved {
+        let actual = if namespace==flow { &game } else { &other };
+        assert_eq!(actual[key], expected);
+        assert_eq!(db.setting(&format!("{namespace}/{key}")).unwrap(), Some(expected));
+    }
+}
+
+#[test]
 fn room_controls_reopen_legacy_sqlite_settings_and_reject_invalid_numbers() {
     use std::time::Duration;
     let profile = ProfileFixture::new();
