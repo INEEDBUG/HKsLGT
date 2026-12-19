@@ -22,6 +22,7 @@ const KIWI_QUEUE: u32 = 2400;
 const BENCH_SWAP: &str = "/lol-champ-select/v1/session/bench/swap/";
 const FIRST_CARD_PICK: &str = "/lol-champ-select/v1/session/actions/17";
 const SECOND_CARD_PICK: &str = "/lol-champ-select/v1/session/actions/18";
+const REPLACEMENT_CARD_PICK: &str = "/lol-champ-select/v1/session/actions/19";
 
 pub(super) fn requested() -> bool {
     std::env::var_os("HKSLGT_CONSECUTIVE_KIWI_ONLY").is_some()
@@ -47,6 +48,10 @@ impl RoomFixture {
             .is_some_and(|select| select["gameId"] == 0 && select["actions"][0][0]["id"] == 17);
         let second_card = opening.is_some_and(|select| {
             select["gameId"] == SECOND_GAME && select["actions"][1][0]["id"] == 18
+        });
+        let replacement_card = opening.is_some_and(|select| {
+            (select["gameId"] == 0 || select["gameId"] == REPLACEMENT_GAME)
+                && select["actions"][0][0]["id"] == 19
         });
         Some(match path {
             "/lol-lobby/v2/lobby" => json!({
@@ -74,6 +79,12 @@ impl RoomFixture {
             {
                 json!([55, 103, 136])
             }
+            "/lol-champ-select/v1/pickable-champion-ids"
+            | "/lol-lobby-team-builder/champ-select/v1/subset-champion-list"
+                if replacement_card =>
+            {
+                json!([136, 55])
+            }
             "/lol-champ-select/v1/pickable-champion-ids" => json!([22, 55, 103, 136]),
             _ => return None,
         })
@@ -84,11 +95,17 @@ impl RoomFixture {
         path: &str,
         body: &[u8],
     ) -> Option<u16> {
-        let (group, action, in_progress, game, flow_phase, champion, remaining) = match path {
-            FIRST_CARD_PICK => (0usize, 17, true, 0, "ChampSelect", 22, 103),
-            SECOND_CARD_PICK => (1usize, 18, false, SECOND_GAME, "ReadyCheck", 55, 136),
-            _ => return None,
-        };
+        let (group, action, in_progress, game, flow_game, flow_phase, champion, remaining) =
+            match path {
+                FIRST_CARD_PICK => (0usize, 17, true, 0, 0, "ChampSelect", 22, 103),
+                SECOND_CARD_PICK => {
+                    (1usize, 18, false, SECOND_GAME, SECOND_GAME, "ReadyCheck", 55, 136)
+                }
+                REPLACEMENT_CARD_PICK => {
+                    (0usize, 19, true, REPLACEMENT_GAME, SECOND_GAME, "ChampSelect", 136, 55)
+                }
+                _ => return None,
+            };
         let accepted = (|| {
             let flow = draft.gameflow.as_ref()?;
             let select = draft.selection.as_mut()?;
@@ -97,7 +114,7 @@ impl RoomFixture {
             if payload != json!({"championId":champion,"type":"pick","completed":true})
                 || flow["phase"] != flow_phase
                 || flow["gameData"]["queue"]["id"] != KIWI_QUEUE
-                || flow["gameData"]["gameId"] != game
+                || flow["gameData"]["gameId"] != flow_game
                 || select["gameId"] != game
                 || select["queueId"] != KIWI_QUEUE
                 || select["timer"]["phase"] != "BAN_PICK"
@@ -418,7 +435,7 @@ async fn assert_selection_write_blocked(
     );
 }
 
-async fn first_card_art(aux: &WebviewWindow, actionable: bool) {
+async fn first_card_art(aux: &WebviewWindow, cards: [u32; 2], ally: u32, actionable: bool) {
     check_renderer(
         aux,
         &format!(
@@ -427,16 +444,17 @@ async fn first_card_art(aux: &WebviewWindow, actionable: bool) {
                 const own = document.querySelector('.mini-team-member[data-local=true][data-cell-id="0"]');
                 const ally = document.querySelector('.mini-team-member[data-local=false][data-cell-id="1"]');
                 const decoded = (row, selector) => row?.querySelector(selector)?.naturalWidth > 1;
-                return slots.length === 2 && [22,103].every(id => slots.some(slot =>
+                return slots.length === 2 && {cards}.every(id => slots.some(slot =>
                     Number(slot.dataset.championId) === id && decoded(slot, 'img') &&
                     slot.getAttribute('aria-disabled') === '{disabled}')) &&
                     !!own?.querySelector('.mini-team-champion-empty') &&
                     decoded(own, '.mini-team-spell[data-spell-id="7"] img') &&
                     decoded(own, '.mini-team-spell[data-spell-id="6"] img') &&
-                    decoded(ally, '.mini-team-champion[data-champion-id="55"] img') &&
+                    decoded(ally, '.mini-team-champion[data-champion-id="{ally}"] img') &&
                     decoded(ally, '.mini-team-spell[data-spell-id="4"] img') &&
                     decoded(ally, '.mini-team-spell[data-spell-id="32"] img');
             }})()"#,
+            cards = json!(cards),
             disabled = !actionable
         ),
         &format!("both decoded first cards and spells (cards clickable: {actionable})"),
@@ -497,7 +515,7 @@ async fn check_first_card(app: &AppHandle, client: &Arc<LocalClient>, aux: &Webv
     assert_eq!(state["view"]["selectionActionable"], false);
     assert!(state["view"]["firstPickActionId"].is_null());
     assert_eq!(state["view"]["subsetChampionIds"], json!([22, 103]));
-    first_card_art(aux, false).await;
+    first_card_art(aux, [22, 103], 55, false).await;
     assert_selection_write_blocked(
         aux,
         &server,
@@ -532,7 +550,7 @@ async fn check_first_card(app: &AppHandle, client: &Arc<LocalClient>, aux: &Webv
         opening(kiwi_flow("ChampSelect", 0), Some(select)),
     )
     .await;
-    first_card_art(aux, true).await;
+    first_card_art(aux, [22, 103], 55, true).await;
     let before = server.scene.lock().unwrap().writes.len();
     click(aux, r#".bench [data-champion-id="22"]"#).await;
     tokio::time::timeout(Duration::from_secs(4), async {
@@ -1096,6 +1114,167 @@ async fn check_automatic_bench_owner(
     println!("HKSLGT_KIWI_AUTOMATIC_BENCH_OWNER: different owner sent zero writes; signed-in owner swapped once and read back");
 }
 
+async fn check_replacement_opening_pick(
+    app: &AppHandle,
+    client: &Arc<LocalClient>,
+    aux: &WebviewWindow,
+    stale_flow: &Value,
+) {
+    let server = app.state::<MiniClient>();
+    let runtime = app.state::<ClientRuntime>();
+    let hwnd = aux.hwnd().unwrap();
+    let before = server.scene.lock().unwrap().writes.len();
+    let opening = |flow: &Value, game_id: u64, player: &str| {
+        let mut select = selection(game_id, 0, 55, 9_000);
+        select["allowSubsetChampionPicks"] = json!(true);
+        select["benchChampions"] = json!([]);
+        select["timer"]["phase"] = json!("BAN_PICK");
+        select["myTeam"] = json!([
+            {"cellId":0,"puuid":player,"championId":0,"spell1Id":7,"spell2Id":6},
+            {"cellId":1,"championId":17,"spell1Id":4,"spell2Id":32}
+        ]);
+        select["actions"] = json!([[{
+            "id":19,"actorCellId":0,"type":"pick","championId":0,
+            "completed":false,"isInProgress":true
+        }]]);
+        DraftFixture {
+            gameflow: Some(flow.clone()),
+            selection: Some(select),
+            current_champion: Some(0),
+            ..Default::default()
+        }
+    };
+
+    sample(app, client, "ChampSelect", opening(stale_flow, 0, PLAYER)).await;
+    let (_, partial) = runtime
+        .fields(crate::lcu::aux_activity::NAMESPACE, "state")
+        .unwrap()
+        .unwrap();
+    assert_eq!(runtime.fixture_draft_game_id(), None);
+    assert!(partial["view"]["firstPickActionId"].is_null());
+    assert_eq!(partial["view"]["selectionActionable"], false);
+    first_card_art(aux, [136, 55], 17, false).await;
+    assert_selection_write_blocked(
+        aux,
+        &server,
+        "chooseChampion",
+        json!([136, true]),
+        "unnumbered replacement opening cards cannot inherit the canceled game's scope",
+    )
+    .await;
+
+    let unrelated_flow = kiwi_flow("ChampSelect", UNRELATED_GAME);
+    sample(
+        app,
+        client,
+        "ChampSelect",
+        opening(&unrelated_flow, REPLACEMENT_GAME, PLAYER),
+    )
+    .await;
+    check_renderer(
+        aux,
+        STOCK_IDLE_MINI,
+        "unretired conflicting flow cannot authorize a replacement pick",
+        || {},
+    )
+    .await;
+    assert_selection_write_blocked(
+        aux,
+        &server,
+        "chooseChampion",
+        json!([136, true]),
+        "a numbered opening with an unrelated unretired flow cannot authorize a pick",
+    )
+    .await;
+
+    sample(
+        app,
+        client,
+        "ChampSelect",
+        opening(stale_flow, REPLACEMENT_GAME, PLAYER),
+    )
+    .await;
+    let (_, confirmed) = runtime
+        .fields(crate::lcu::aux_activity::NAMESPACE, "state")
+        .unwrap()
+        .unwrap();
+    assert_eq!(runtime.fixture_draft_game_id(), Some(REPLACEMENT_GAME));
+    assert!(confirmed["view"].get("gameId").is_none());
+    assert_eq!(confirmed["view"]["firstPickActionId"], 19);
+    assert_eq!(confirmed["view"]["selectionActionable"], false);
+    assert_eq!(confirmed["view"]["subsetChampionIds"], json!([136, 55]));
+    first_card_art(aux, [136, 55], 17, true).await;
+
+    // Retiring a game does not excuse a conflicting fresh ownership read.
+    serve_draft(
+        app,
+        "ChampSelect",
+        opening(stale_flow, REPLACEMENT_GAME, "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"),
+    );
+    assert_selection_write_blocked(
+        aux,
+        &server,
+        "chooseChampion",
+        json!([136, true]),
+        "a fresh foreign local slot cannot use the previously enabled first card",
+    )
+    .await;
+    serve_draft(
+        app,
+        "ChampSelect",
+        opening(&unrelated_flow, REPLACEMENT_GAME, PLAYER),
+    );
+    assert_selection_write_blocked(
+        aux,
+        &server,
+        "chooseChampion",
+        json!([136, true]),
+        "a fresh unrelated unretired game cannot use the previously enabled first card",
+    )
+    .await;
+    serve_draft(
+        app,
+        "ChampSelect",
+        opening(stale_flow, REPLACEMENT_GAME, PLAYER),
+    );
+    assert_eq!(server.scene.lock().unwrap().writes.len(), before);
+    click(aux, r#".bench [data-champion-id="136"]"#).await;
+    tokio::time::timeout(Duration::from_secs(4), async {
+        while server.scene.lock().unwrap().writes.len() == before {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the replacement opening card click reached the same TLS client");
+    {
+        let scene = server.scene.lock().unwrap();
+        assert_eq!(
+            &scene.writes[before..],
+            &[("PATCH".to_owned(), REPLACEMENT_CARD_PICK.to_owned())]
+        );
+        let draft = scene.partial_kiwi.as_ref().unwrap();
+        assert_eq!(draft.gameflow.as_ref(), Some(stale_flow));
+        assert_eq!(draft.current_champion, Some(136));
+        let select = draft.selection.as_ref().unwrap();
+        assert_eq!(select["gameId"], REPLACEMENT_GAME);
+        assert_eq!(select["myTeam"][0]["puuid"], PLAYER);
+        assert_eq!(select["myTeam"][0]["championId"], 136);
+        assert_eq!(select["actions"][0][0]["id"], 19);
+        assert_eq!(select["actions"][0][0]["championId"], 136);
+        assert_eq!(select["actions"][0][0]["completed"], true);
+        assert_eq!(select["benchChampions"], json!([{"championId":55}]));
+    }
+    runtime.sample_fixture(app, client).await;
+    late_second_draft_team(
+        aux,
+        136,
+        "replacement first pick reads back the signed-in hero and spells",
+    )
+    .await;
+    assert_eq!(aux.hwnd().unwrap(), hwnd);
+    println!("HKSLGT_REPLACEMENT_OPENING_PICK_PASS: zero conflicting writes, one verified first-card PATCH over retired gameflow and decoded local roster readback in the same Mini");
+}
+
 async fn check_replacement_after_dodge(
     app: &AppHandle,
     client: &Arc<LocalClient>,
@@ -1160,7 +1339,26 @@ async fn check_replacement_after_dodge(
     )
     .await;
 
-    sample(app, client, "ChampSelect", replacement(REPLACEMENT_GAME)).await;
+    // An unnumbered offered board can disappear before the next set of opening cards.
+    // Retain the previous game's verified retirement while observing this requeue.
+    sample(
+        app,
+        client,
+        "Matchmaking",
+        DraftFixture {
+            gameflow: Some(stale_flow.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    check_renderer(
+        aux,
+        "!document.querySelector('.current-champion, .bench')",
+        "the unnumbered offered board clears before the replacement opening",
+        || {},
+    )
+    .await;
+    check_replacement_opening_pick(app, client, aux, &stale_flow).await;
     second_draft_portraits(
         aux,
         136,
@@ -1223,7 +1421,10 @@ async fn check_later_drafts_after_dodge(
             .await;
             server.scene.lock().unwrap().matchmaking_unavailable = true;
         }
-        sample(app, client, "Matchmaking", exit()).await;
+        // For the final transition only Lobby and an absent selection are
+        // observed. Gameflow still reports the older canceled draft.
+        let exit_phase = if finished == REPLACEMENT_GAME { "Matchmaking" } else { "Lobby" };
+        sample(app, client, exit_phase, exit()).await;
         server.scene.lock().unwrap().matchmaking_unavailable = false;
 
         let finished_flow = kiwi_flow("ChampSelect", finished);
@@ -1240,7 +1441,7 @@ async fn check_later_drafts_after_dodge(
                 .unwrap()
                 .unwrap();
             assert!(
-                state["view"]["gameId"].is_null()
+                runtime.fixture_draft_game_id().is_none()
                     && state["view"]["selectionActionable"] == false,
                 "HKSLGT_SPLIT_REQUEUE: a later board cannot borrow the ended draft's scope"
             );
@@ -1262,6 +1463,9 @@ async fn check_later_drafts_after_dodge(
         second_draft_portraits(aux, 136, 55, true, "the later numbered draft has its own bench").await;
         click_and_read_swap(app, client, aux, &finished_flow, 55, "later draft bench swap").await;
         second_draft_portraits(aux, 55, 136, true, "later draft reads back the swap").await;
+        if exit_phase == "Lobby" {
+            println!("HKSLGT_LOBBY_EXIT_PASS: owned room and absent session retired the draft without a Matchmaking or ReadyCheck sample");
+        }
         assert_eq!(aux.hwnd().unwrap(), hwnd);
         previous = finished;
         finished = new_game;
@@ -1764,6 +1968,7 @@ pub(super) async fn check(app: &AppHandle) {
             ("POST".to_owned(), format!("{BENCH_SWAP}55")),
             ("POST".to_owned(), format!("{BENCH_SWAP}136")),
             ("POST".to_owned(), format!("{BENCH_SWAP}55")),
+            ("PATCH".to_owned(), REPLACEMENT_CARD_PICK.to_owned()),
             ("POST".to_owned(), format!("{BENCH_SWAP}55")),
             ("POST".to_owned(), format!("{BENCH_SWAP}55")),
             ("POST".to_owned(), format!("{BENCH_SWAP}55")),

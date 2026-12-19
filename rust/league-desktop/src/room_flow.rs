@@ -321,6 +321,19 @@ impl RoomFlow {
             self.trigger = None;
             self.sent = None;
             self.accept_on_entry = self.options.accept;
+        } else if self.sent == Some(RoomAction::StartMatchmaking)
+            && self.options.search
+            && self.sample.as_ref().zip(sample).is_some_and(|(old, new)| {
+                old.phase == AuxPhase::Lobby
+                    && old.party.is_some() && new.party.is_some()
+                    && old.queue.is_some() && new.queue.is_some()
+                    && old.can_start == Some(false) && new.can_start == Some(true)
+            })
+        {
+            // A canceled search can return to the same party between polls.
+            // Missing eligibility is not evidence of this transition. The
+            // normal lobby checks and configured delay still apply below.
+            self.sent = None;
         }
         if !self.options.accept {
             self.accept_on_entry = false;
@@ -398,6 +411,11 @@ impl RoomFlow {
     pub(crate) fn cancel(&mut self, action: RoomAction) {
         if self.pending.as_ref().is_some_and(|p| p.action == action) {
             self.pending = None;
+            if action == RoomAction::AcceptReadyCheck {
+                // An incomplete response followed by Pending is still this
+                // round. A new round resets accept_on_entry in observe().
+                self.accept_on_entry = false;
+            }
         }
     }
 

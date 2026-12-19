@@ -72,6 +72,20 @@ pub(super) struct PostGame {
     failures: u8,
 }
 
+pub(super) fn queue_identity(session: Option<&crate::lcu::GameflowSession>) -> QueueIdentity {
+    let Some(session) = session else {
+        return QueueIdentity::Unknown;
+    };
+    if session
+        .game_data
+        .as_ref()
+        .is_some_and(|data| data.is_custom_game == Some(true))
+    {
+        return QueueIdentity::Other;
+    }
+    QueueIdentity::from_lcu(session.queue_id(), session.aux_game_mode())
+}
+
 // A disappearing session is common between the ballot and the scoreboard. Only
 // a ballot with this game's ID can stand in for a fresh, identified ARAM session.
 fn confirms_end_game(session: Option<&crate::lcu::GameflowSession>, turn: &Turn) -> Option<bool> {
@@ -81,7 +95,7 @@ fn confirms_end_game(session: Option<&crate::lcu::GameflowSession>, turn: &Turn)
         .as_ref()
         .and_then(|data| data.game_id)
         .filter(|id| *id > 0);
-    let queue = QueueIdentity::from_lcu(session.queue_id(), session.aux_game_mode());
+    let queue = queue_identity(Some(session));
     if id.is_some_and(|id| id != turn.game.id)
         || queue == QueueIdentity::Other
         || Stage::parse(&session.phase) != Some(turn.stage)
@@ -117,10 +131,7 @@ impl PostGame {
             return;
         }
         let data = &client.session["gameData"];
-        let queue = QueueIdentity::from_lcu(
-            data["queue"]["id"].as_u64(),
-            data["queue"]["gameMode"].as_str(),
-        );
+        let queue = client.post_game_queue;
         let id = data["gameId"].as_u64().filter(|id| *id > 0);
         let player = client.summoner["puuid"].as_str().filter(|s| !s.is_empty());
         if queue == QueueIdentity::Other
@@ -537,6 +548,11 @@ mod tests {
     const OWNER: &str = "owner";
 
     fn sample(phase: &str, data: Value, player: &str) -> Snapshot {
+        sample_session(json!({"phase":phase,"gameData":data}), player)
+    }
+
+    fn sample_session(raw: Value, player: &str) -> Snapshot {
+        let session: crate::lcu::GameflowSession = serde_json::from_value(raw).unwrap();
         let instance = ClientInstance {
             pid: 10,
             created_at: 20,
@@ -545,8 +561,9 @@ mod tests {
             known_clients: vec![instance],
             active: Some(ActiveClient {
                 instance,
-                phase: phase.to_owned(),
-                session: json!({"gameData":data}),
+                phase: session.phase.clone(),
+                post_game_queue: queue_identity(Some(&session)),
+                session: json!(session),
                 summoner: json!({"puuid":player}),
                 companions: CompanionTargets::default(),
                 aux_activity: AuxActivity::Inactive,
@@ -555,6 +572,50 @@ mod tests {
                 room_unconfirmed: false,
                 shard: None,
             }),
+        }
+    }
+
+    #[test]
+    fn post_game_uses_the_same_map_mode_fallback_for_observation_and_revalidation() {
+        let now = Instant::now();
+        let options = RoomOptions {
+            honor: true,
+            play_again: true,
+            ..Default::default()
+        };
+        for mode in ["ARAM", "KIWI"] {
+            let raw = json!({"phase":"EndOfGame","gameData":{"gameId":42},"map":{"gameMode":mode}});
+            let known = sample_session(raw.clone(), OWNER);
+            assert!(known
+                .active
+                .as_ref()
+                .unwrap()
+                .session
+                .get("map")
+                .is_none());
+            let mut state = PostGame::default();
+            state.observe(&known, now);
+            let turn = state
+                .turn(&options, now)
+                .expect("map identifies the ARAM scoreboard");
+            let session = serde_json::from_value(raw).unwrap();
+            assert_eq!(confirms_end_game(Some(&session), &turn), Some(true));
+            for raw in [
+                json!({"phase":"EndOfGame","gameData":{"gameId":42,"queue":{"id":420}},"map":{"gameMode":mode}}),
+                json!({"phase":"EndOfGame","gameData":{"gameId":42,"isCustomGame":true},"map":{"gameMode":mode}}),
+                json!({"phase":"EndOfGame","gameData":{"gameId":42,"queue":{"gameMode":"CLASSIC"}},"map":{"gameMode":mode}}),
+            ] {
+                let snapshot = sample_session(raw.clone(), OWNER);
+                let session = serde_json::from_value(raw).unwrap();
+                assert_eq!(confirms_end_game(Some(&session), &turn), Some(false));
+                let mut fresh = PostGame::default();
+                fresh.observe(&snapshot, now);
+                assert!(fresh.turn(&options, now).is_none());
+                state.observe(&known, now);
+                assert!(state.current(&turn));
+                state.observe(&snapshot, now);
+                assert!(!state.current(&turn));
+            }
         }
     }
 

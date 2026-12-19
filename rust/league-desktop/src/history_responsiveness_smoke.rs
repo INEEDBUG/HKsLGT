@@ -1217,7 +1217,9 @@ async fn check_persistent_artwork(app: &AppHandle) {
         r#"(() => {
         const observeCards = new MutationObserver(() => {
             const cards = [...document.querySelectorAll('[class*="contain-intrinsic-size:116px"]')];
-            if (cards.length === 2) {
+            // The compact and wide layouts mount separate MatchHistoryList
+            // instances. Capture the intended viewport before testing identity.
+            if (cards.length === 2 && cards.every(card => card.closest('.w-266'))) {
                 window.__hkslgtCdnCards = cards;
                 observeCards.disconnect();
             }
@@ -1267,12 +1269,25 @@ async fn check_persistent_artwork(app: &AppHandle) {
         || {},
     )
     .await;
+    let checks: Value = page_result(&main, r#"(() => {
+        const header = document.querySelector('.mb-6.h-28');
+        const cards = [...document.querySelectorAll('[class*="contain-intrinsic-size:116px"]')];
+        return {
+            profile: header?.querySelector('img[src$="/profileicon/29.png"]')?.naturalWidth,
+            same: cards.map((card, i) => card === window.__hkslgtCdnCards[i]),
+            localChampions: cards.map(card => [...card.querySelectorAll('img')].filter(img =>
+                img.currentSrc.includes('league-art.localhost/lol-game-data/assets/v1/champion-icons/') && img.naturalWidth > 1).length),
+            goldAugment: cards[1]?.querySelector('img.augment.gold[src$="/rune/magicmissile_small.png"]')?.naturalWidth,
+            kda: cards.map(card => /13\s*\/\s*3\s*\/\s*19/.test(card.innerText))
+        };
+    })()"#).await;
+    println!("HKSLGT_HISTORY_CDN_CARDS: {checks}");
     check_renderer(&main, r#"(() => {
         const header = document.querySelector('.mb-6.h-28');
         const cards = [...document.querySelectorAll('[class*="contain-intrinsic-size:116px"]')];
         return header.innerText.includes('History Fixture') &&
             header.querySelector('img[src^="https://ddragon.leagueoflegends.com/"][src$="/profileicon/29.png"]')?.naturalWidth === 3 &&
-            cards.every((card, i) => card === window.__hkslgtCdnCards[i]) &&
+            cards.length === 2 && cards.every((card, i) => card === window.__hkslgtCdnCards[i]) &&
             cards.some(card => [...card.querySelectorAll('img')].some(img => img.currentSrc.includes('http://league-art.localhost/lol-game-data/assets/v1/champion-icons/') && img.naturalWidth > 1)) &&
             cards[1].querySelector('img.augment.gold[src$="/rune/magicmissile_small.png"]')?.naturalWidth === 3 &&
             /13\s*\/\s*3\s*\/\s*19/.test(cards[0].innerText);

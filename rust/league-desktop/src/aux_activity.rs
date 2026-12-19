@@ -289,15 +289,22 @@ impl AuxActivity {
         // A fresh attachment may have no history of the game still reported by
         // gameflow. Show the independently verified board, without using that
         // conflicting response as permission to make changes.
+        // Before the first pick both endpoints should agree on the empty
+        // local slot. A missing owner is insufficient when game IDs conflict.
+        let owns_empty_slot = direct_selection && live_opening_slot
+            && observed.current_champion == Some(0)
+            && select.and_then(opening_card_slot)
+                .and_then(|slot| known_puuid(slot["puuid"].as_str())) == signed_in;
         let show_live_board_read_only = observed.allow_unconfirmed_attachment
             && !replaced_retired_flow
             && !observed.presentation_only
-            && owns_live_bench
-            && same_pick()
+            && ((owns_live_bench && same_pick()) || owns_empty_slot)
             && select.is_some_and(has_selection_time)
             && draft_queue.and_then(AramMode::from_queue_id).is_some()
             && flow.is_some_and(|flow| {
-                flow.phase == "ChampSelect"
+                (flow.phase == "ChampSelect"
+                    || (owns_empty_slot && matches!(flow.phase.as_str(),
+                        "InProgress" | "WaitingForStats" | "PreEndOfGame" | "EndOfGame")))
                     && flow.queue_id() == draft_queue
                     && flow.game_data.as_ref().is_none_or(|game| game.is_custom_game != Some(true))
                     && game_id(flow).zip(select_game).is_some_and(|(flow_game, draft_game)| flow_game != draft_game)
@@ -629,9 +636,7 @@ impl AuxActivity {
                     }
                 }
             }
-            view.bench_enabled = select["benchEnabled"]
-                .as_bool()
-                .unwrap_or(!view.bench.is_empty());
+            view.bench_enabled = select["benchEnabled"] == true;
         } else {
             if config.is_some() {
                 view.party_size = lobby
@@ -1175,6 +1180,12 @@ mod tests {
             assert_eq!(data["timerPhase"], "FINALIZATION");
             assert_eq!(data["selectionActionable"], false);
         }
+        selection.as_object_mut().unwrap().remove("benchEnabled");
+        let partial = view(AuxActivity::project(
+            "ChampSelect", Some(&old_flow), None, None, Some(&selection),
+        ));
+        assert_eq!(partial["bench"], json!([22]));
+        assert_eq!(partial["benchEnabled"], false);
     }
 
     #[test]
@@ -1690,6 +1701,74 @@ mod tests {
         assert_eq!(partial.game_id, None);
         assert_eq!(partial.first_pick_action_id, None);
         assert!(!partial.selection_actionable);
+    }
+
+    #[test]
+    fn fresh_attachment_displays_owned_opening_cards_over_conflicting_gameflow() {
+        let stale_flow: GameflowSession = serde_json::from_value(json!({
+            "phase":"ChampSelect","gameData":{"gameId":8521,"queue":{"id":2400,"gameMode":"KIWI"}}
+        })).unwrap();
+        let current_flow: GameflowSession = serde_json::from_value(json!({
+            "phase":"ChampSelect","gameData":{"gameId":8522,"queue":{"id":2400,"gameMode":"KIWI"}}
+        })).unwrap();
+        let draft = json!({
+            "gameId":8522,"queueId":2400,"localPlayerCellId":0,"isCustomGame":false,"isSpectating":false,
+            "benchEnabled":true,"allowSubsetChampionPicks":true,
+            "myTeam":[{"cellId":0,"puuid":"owner","championId":0}],
+            "actions":[[{"id":18,"actorCellId":0,"type":"pick","completed":false}]],
+            "timer":{"phase":"BAN_PICK","adjustedTimeLeftInPhase":9000}
+        });
+        let extras = AuxSelectionExtras {
+            pickable_champion_ids: Some(vec![22, 55, 136]),
+            subset_champion_ids: Some(vec![22, 55, 136]),
+            ..Default::default()
+        };
+        let observe = |flow: &GameflowSession, board: &Value, current_champion, presentation_only| {
+            AuxActivity::project_observed(
+                "ChampSelect", Some(flow), None, None,
+                AuxSelectionObservation {
+                    session: Some(board), extras: Some(&extras), player: Some("owner"),
+                    current_champion, presentation_only, allow_unconfirmed_attachment: true,
+                    ..Default::default()
+                },
+            )
+        };
+        let opening = observe(&stale_flow, &draft, Some(0), false);
+        let opening = opening.view().expect("HKSLGT_FRESH_OPENING_IDLE: expected the owned opening board");
+        assert_eq!(opening.game_id, Some(8522));
+        assert_eq!(opening.phase, AuxPhase::ChampSelect);
+        assert!(opening.champion_id.is_none());
+        assert_eq!(opening.subset_champion_ids, extras.subset_champion_ids);
+        assert!(!opening.selection_actionable);
+        assert_eq!(opening.first_pick_action_id, None);
+
+        for previous_phase in ["InProgress", "WaitingForStats", "PreEndOfGame", "EndOfGame"] {
+            let previous: GameflowSession = serde_json::from_value(json!({
+                "phase":previous_phase,"gameData":{"gameId":8521,"queue":{"id":2400,"gameMode":"KIWI"}}
+            })).unwrap();
+            let arriving = observe(&previous, &draft, Some(0), false);
+            let arriving = arriving.view().expect("owned opening over stale scoreboard");
+            assert_eq!(arriving.game_id, Some(8522));
+            assert_eq!(arriving.first_pick_action_id, None);
+            assert!(!arriving.selection_actionable);
+        }
+
+        let confirmed = observe(&current_flow, &draft, Some(0), false);
+        assert_eq!(confirmed.view().unwrap().first_pick_action_id, Some(18));
+
+        let mut wrong_owner = draft.clone();
+        wrong_owner["myTeam"][0]["puuid"] = json!("another-owner");
+        let mut expired = draft.clone();
+        expired["timer"]["adjustedTimeLeftInPhase"] = json!(0);
+        for unsupported in [
+            observe(&stale_flow, &wrong_owner, Some(0), false),
+            observe(&stale_flow, &expired, Some(0), false),
+            observe(&stale_flow, &draft, Some(103), false),
+            observe(&stale_flow, &draft, None, false),
+            observe(&stale_flow, &draft, Some(0), true),
+        ] {
+            assert!(unsupported.view().is_none());
+        }
     }
 
     #[test]

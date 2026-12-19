@@ -28,6 +28,7 @@ const PLAYER: &str = "11111111-2222-4333-8444-555555555555";
 const FIXTURE_AUTH: &str = "Basic cmlvdDpmaXh0dXJlLW9ubHk=";
 const CHAMP_SELECT: &str = "/lol-champ-select/v1/session";
 const SWAP_AHRI: &str = "/lol-champ-select/v1/session/bench/swap/103";
+const FIRST_CARD_PICK: &str = "/lol-champ-select/v1/session/actions/17";
 const FAST_REFRESH_LIMIT: Duration = Duration::from_millis(850);
 
 pub(super) fn requested() -> bool {
@@ -41,6 +42,7 @@ pub(super) enum StartOrder {
     LobbyFirst,
     ToolboxFirst,
     FreshToolboxNextDraft,
+    FreshToolboxNextDraftOpening,
 }
 
 impl StartOrder {
@@ -51,6 +53,7 @@ impl StartOrder {
             "lobby-first" => Some(Self::LobbyFirst),
             "toolbox-first" => Some(Self::ToolboxFirst),
             "fresh-toolbox-next-draft" => Some(Self::FreshToolboxNextDraft),
+            "fresh-toolbox-next-draft-opening" => Some(Self::FreshToolboxNextDraftOpening),
             _ => panic!("unknown HKSLGT_SELECTION_START_ORDER value"),
         }
     }
@@ -83,6 +86,7 @@ struct Scene {
     selection_reads: usize,
     flow_reads: usize,
     posts: Vec<String>,
+    patches: Vec<(String, Value)>,
     startup_404s: Option<[usize; 2]>,
 }
 
@@ -117,6 +121,7 @@ impl SelectionFixture {
             selection_reads: 0,
             flow_reads: 0,
             posts: Vec::new(),
+            patches: Vec::new(),
             startup_404s: None,
         }));
         let event_senders = Arc::new(Mutex::new(Vec::new()));
@@ -302,7 +307,10 @@ pub(super) async fn check_start_order(app: &AppHandle, order: StartOrder) {
     set_preference(app, AUX_WINDOW, "autoShow", true);
     let lobby_first = matches!(
         order,
-        StartOrder::LobbyFirst | StartOrder::ToolboxFirst | StartOrder::FreshToolboxNextDraft
+        StartOrder::LobbyFirst
+            | StartOrder::ToolboxFirst
+            | StartOrder::FreshToolboxNextDraft
+            | StartOrder::FreshToolboxNextDraftOpening
     );
     {
         let mut scene = fixture.scene.lock().unwrap();
@@ -365,8 +373,17 @@ pub(super) async fn check_start_order(app: &AppHandle, order: StartOrder) {
             || {},
         )
         .await;
-        if order == StartOrder::FreshToolboxNextDraft {
-            check_fresh_toolbox_next_draft(&runtime, fixture, &lobby).await;
+        if matches!(
+            order,
+            StartOrder::FreshToolboxNextDraft | StartOrder::FreshToolboxNextDraftOpening
+        ) {
+            check_fresh_toolbox_next_draft(
+                &runtime,
+                fixture,
+                &lobby,
+                order == StartOrder::FreshToolboxNextDraftOpening,
+            )
+            .await;
             monitor.abort();
             let _ = lobby.close();
             return;
@@ -485,6 +502,7 @@ async fn check_fresh_toolbox_next_draft(
     runtime: &ClientRuntime,
     fixture: &SelectionFixture,
     aux: &WebviewWindow,
+    opening: bool,
 ) {
     const CURRENT_GAME: u64 = 7102;
     let hwnd = aux.hwnd().unwrap();
@@ -500,11 +518,19 @@ async fn check_fresh_toolbox_next_draft(
     let current = {
         let mut scene = fixture.scene.lock().unwrap();
         scene.http_phase = "ChampSelect";
+        let mut current = if opening {
+            set_startup_cards(&mut scene);
+            scene.selection_override.as_ref().unwrap().1.clone()
+        } else {
+            scene.champion = 22;
+            scene.bench = vec![103];
+            scene.timer_ms = 9_000;
+            session(&scene)
+        };
         scene.game_id = CURRENT_GAME;
-        scene.champion = 22;
-        scene.bench = vec![103];
-        scene.timer_ms = 9_000;
-        let current = session(&scene);
+        scene.queue_id = 2400;
+        current["gameId"] = json!(CURRENT_GAME);
+        current["queueId"] = json!(2400);
         scene.selection_override = Some((200, current.clone()));
         scene.gameflow_override = Some(json!({
             "phase":"ChampSelect",
@@ -545,33 +571,51 @@ async fn check_fresh_toolbox_next_draft(
         .await;
         panic!("HKSLGT_FRESH_TOOLBOX_NEXT_DRAFT_IDLE_RED: a new client attachment hid an owned nine-second draft when gameflow still named the prior game");
     }
-    assert_eq!(state["view"]["timerPhase"], "FINALIZATION");
+    assert_eq!(
+        state["view"]["timerPhase"],
+        if opening { "BAN_PICK" } else { "FINALIZATION" }
+    );
     assert_eq!(state["view"]["selectionActionable"], false);
     assert!(fixture.wait_for_selection_reads(2, Duration::from_secs(6)).await);
-    check_renderer(aux, r#"
+    if opening {
+        assert!(state["view"]["firstPickActionId"].is_null());
+        check_numbered_opening_cards(aux, false).await;
+    } else {
+        check_renderer(aux, r#"
         document.querySelector('.aux-activity[data-phase=ChampSelect] .current-champion[data-champion-id="22"] img')?.naturalWidth > 1 &&
         document.querySelector('.bench [data-champion-id="103"][aria-disabled=true] img')?.naturalWidth > 1 &&
         !document.querySelector('.current-champion[data-champion-id="55"]')
     "#, "fresh attachment draws the new, signed-in board read-only over the unrelated prior gameflow", || {}).await;
-    aux.eval(
+    }
+    let (method, args) = if opening {
+        ("chooseChampion", json!([22, true]))
+    } else {
+        ("swapBenchChampion", json!([103]))
+    };
+    aux.eval(format!(
         r#"
-        window.__TAURI__.core.invoke('league_call', {
-            namespace: 'aux-activity-main', method: 'swapBenchChampion', args: [103]
-        }).then(result => document.documentElement.dataset.freshToolboxWrite =
+        window.__TAURI__.core.invoke('league_call', {{
+            namespace: 'aux-activity-main', method: {method}, args: {args}
+        }}).then(result => document.documentElement.dataset.freshToolboxWrite =
             result.success === false ? 'blocked' : 'unexpected')
     "#,
-    )
+        method = json!(method)
+    ))
     .unwrap();
     check_renderer(
         aux,
         "document.documentElement.dataset.freshToolboxWrite === 'blocked'",
-        "a conflicting cold-attach observation cannot authorize a bench write",
+        "a conflicting cold-attach observation cannot authorize a selection write",
         || {},
     )
     .await;
-    assert!(fixture.scene.lock().unwrap().posts.is_empty());
+    {
+        let scene = fixture.scene.lock().unwrap();
+        assert!(scene.posts.is_empty());
+        assert!(scene.patches.is_empty());
+    }
 
-    let mut foreign = current;
+    let mut foreign = current.clone();
     foreign["myTeam"][0]["puuid"] = json!("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
     fixture.scene.lock().unwrap().selection_override = Some((200, foreign));
     check_renderer(
@@ -581,13 +625,41 @@ async fn check_fresh_toolbox_next_draft(
         || {},
     )
     .await;
-    assert!(fixture.scene.lock().unwrap().posts.is_empty());
+    {
+        let scene = fixture.scene.lock().unwrap();
+        assert!(scene.posts.is_empty());
+        assert!(scene.patches.is_empty());
+    }
 
+    if opening {
+        fixture.scene.lock().unwrap().selection_override = Some((200, current.clone()));
+        check_numbered_opening_cards(aux, false).await;
+    }
     {
         let mut scene = fixture.scene.lock().unwrap();
         scene.flow_phase = "ChampSelect";
         scene.gameflow_override = None;
-        scene.selection_override = None;
+        scene.selection_override = opening.then_some((200, current));
+    }
+    if opening {
+        check_numbered_opening_cards(aux, true).await;
+        click(aux, r#".bench [data-champion-id="22"]"#).await;
+        check_renderer(aux, r#"
+            document.querySelector('.current-champion[data-champion-id="22"] img')?.naturalWidth > 1 &&
+            document.querySelector('.mini-team-member[data-local=true] .mini-team-champion[data-champion-id="22"] img')?.naturalWidth > 1 &&
+            document.querySelector('.bench [data-champion-id="103"] img')?.naturalWidth > 1
+        "#, "the confirmed numbered first pick reads back in the same Mini", || {}).await;
+        let scene = fixture.scene.lock().unwrap();
+        assert!(scene.posts.is_empty());
+        assert_eq!(
+            scene.patches,
+            [(FIRST_CARD_PICK.to_owned(), json!({"championId":22,"type":"pick","completed":true}))]
+        );
+        assert_eq!(scene.champion, 22);
+        assert_eq!(scene.selection_override.as_ref().unwrap().1["actions"][0][0]["completed"], true);
+        assert_eq!(aux.hwnd().unwrap(), hwnd);
+        println!("HKSLGT_FRESH_TOOLBOX_NEXT_DRAFT_OPENING_PASS: cold owned first cards read-only over stale numbered flow, zero conflicting writes, then one confirmed first-card PATCH in the same Mini");
+        return;
     }
     click(aux, r#".bench [data-champion-id="103"]"#).await;
     check_renderer(
@@ -603,6 +675,28 @@ async fn check_fresh_toolbox_next_draft(
     assert_eq!(fixture.scene.lock().unwrap().posts, [SWAP_AHRI]);
     assert_eq!(aux.hwnd().unwrap(), hwnd);
     println!("HKSLGT_FRESH_TOOLBOX_NEXT_DRAFT_PASS: authentic auto-connect, current readonly roster over stale flow, zero foreign writes, then one real bench swap in the same Mini");
+}
+
+async fn check_numbered_opening_cards(aux: &WebviewWindow, actionable: bool) {
+    check_renderer(
+        aux,
+        &format!(r#"(() => {{
+        const cards = [...document.querySelectorAll('.aux-activity[data-phase=ChampSelect] .bench [data-champion-id]')];
+        const own = document.querySelector('.mini-team-member[data-local=true]');
+        const ally = document.querySelector('.mini-team-member[data-local=false]');
+        return cards.length === 2 && [22,103].every(id => cards.some(card =>
+            Number(card.dataset.championId) === id && card.getAttribute('aria-disabled') === '{disabled}' &&
+            card.querySelector('img')?.naturalWidth > 1)) &&
+            !!own?.querySelector('.mini-team-champion-empty') && [7,6].every(id =>
+                own.querySelector('.mini-team-spell[data-spell-id="' + id + '"] img')?.naturalWidth > 1) &&
+            ally?.querySelector('.mini-team-champion[data-champion-id="55"] img')?.naturalWidth > 1 &&
+            [4,32].every(id => ally.querySelector('.mini-team-spell[data-spell-id="' + id + '"] img')?.naturalWidth > 1) &&
+            !document.querySelector('.current-champion[data-champion-id="55"]');
+    }})()"#, disabled = !actionable),
+        &format!("decoded numbered first cards (cards clickable: {actionable})"),
+        || {},
+    )
+    .await;
 }
 
 pub(super) async fn check(app: &AppHandle) {
@@ -704,10 +798,12 @@ pub(super) async fn check(app: &AppHandle) {
     );
 
     let reads_before_burst = fixture.selection_reads();
-    fixture.set_bench(&[22, 103], 19_000, "Update");
-    fixture.set_bench(&[103, 22], 18_000, "Update");
+    // A lagging bench can include our own current champion (22).
+    // Only the two other portraits should appear, in their latest order.
+    fixture.set_bench(&[17, 22, 103], 19_000, "Update");
+    fixture.set_bench(&[103, 22, 17], 18_000, "Update");
     assert!(
-        bench_order_matches(&aux, &[103, 22], Duration::from_millis(700)).await,
+        bench_order_matches(&aux, &[103, 17], Duration::from_millis(700)).await,
         "a short burst refreshes the latest bench order"
     );
     assert_eq!(
@@ -1158,10 +1254,6 @@ fn serve_connection(
         .set_read_timeout(Some(Duration::from_millis(60)))
         .ok();
     let header = String::from_utf8_lossy(&bytes).into_owned();
-    let prefixed = PrefixStream {
-        prefix: Cursor::new(bytes),
-        inner: stream,
-    };
     if header.to_ascii_lowercase().contains("upgrade: websocket") {
         if !authorized(&header) {
             return Err(io::Error::new(
@@ -1169,9 +1261,14 @@ fn serve_connection(
                 "fixture WSS auth rejected",
             ));
         }
+        // Only the WebSocket handshake needs the original headers replayed.
+        let prefixed = PrefixStream {
+            prefix: Cursor::new(bytes),
+            inner: stream,
+        };
         serve_websocket(prefixed, event_senders, subscribers, stop)
     } else {
-        serve_http(prefixed, &header, scene, &subscribers)
+        serve_http(stream, &header, scene, &subscribers)
     }
 }
 
@@ -1350,6 +1447,38 @@ fn serve_http<S: Read + Write>(
             }
             ("GET", "/lol-champ-select/v1/current-champion") => (200, json!(scene.champion)),
             ("GET", "/lol-champ-select/v1/pickable-champion-ids") => (200, json!([22, 103])),
+            ("PATCH", path) => {
+                let payload: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                scene.patches.push((path.to_owned(), payload.clone()));
+                let accepted = path == FIRST_CARD_PICK
+                    && payload == json!({"championId":22,"type":"pick","completed":true})
+                    && scene.flow_phase == "ChampSelect"
+                    && scene.gameflow_override.is_none()
+                    && scene.game_id > 0
+                    && scene.queue_id == 2400
+                    && scene.champion == 0
+                    && scene.selection_override.as_ref().is_some_and(|(status, draft)| {
+                        *status == 200
+                            && draft["gameId"] == scene.game_id
+                            && draft["queueId"] == 2400
+                            && draft["timer"]["phase"] == "BAN_PICK"
+                            && draft["myTeam"][0]["puuid"] == PLAYER
+                            && draft["actions"][0][0]["id"] == 17
+                            && draft["actions"][0][0]["completed"] == false
+                    });
+                if accepted {
+                    let (_, draft) = scene.selection_override.as_mut().unwrap();
+                    draft["myTeam"][0]["championId"] = json!(22);
+                    draft["actions"][0][0]["championId"] = json!(22);
+                    draft["actions"][0][0]["completed"] = json!(true);
+                    draft["timer"]["phase"] = json!("FINALIZATION");
+                    draft["benchChampions"] = json!([{"championId":103}]);
+                    scene.champion = 22;
+                    (204, Value::Null)
+                } else {
+                    (409, Value::Null)
+                }
+            }
             ("POST", path) => {
                 scene.posts.push(path.to_owned());
                 if path == SWAP_AHRI && scene.selection_override.is_none() && scene.bench == [103] {

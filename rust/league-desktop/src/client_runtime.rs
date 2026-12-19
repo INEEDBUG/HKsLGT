@@ -59,6 +59,8 @@ struct ActiveClient {
     instance: ClientInstance,
     phase: String,
     session: Value,
+    // The renderer session omits map metadata used to identify the finished game.
+    post_game_queue: QueueIdentity,
     summoner: Value,
     companions: CompanionTargets,
     aux_activity: AuxActivity,
@@ -175,7 +177,9 @@ impl CompanionDemand {
             return true;
         }
         let game = match (phase, game) {
-            ("" | "Matchmaking" | "ReadyCheck", Some(game))
+            // After a dodge we can miss the entire queue transition. Saw Lobby
+            // while gameflow still names a draft? Verify it actually disappeared.
+            ("" | "Lobby" | "Matchmaking" | "ReadyCheck", Some(game))
                 if game.phase == "ChampSelect"
                     || (matches!(phase, "" | "ReadyCheck") && game.phase == "ReadyCheck"
                         && game.game_data.as_ref().and_then(|data| data.game_id).is_some_and(|id| id > 0)) => game,
@@ -983,6 +987,14 @@ impl ClientRuntime {
     }
 
     #[cfg(test)]
+    pub(crate) fn fixture_draft_game_id(&self) -> Option<u64> {
+        // Game identity is intentionally excluded from the renderer payload.
+        let (_, _, view) = self.aux_snapshot().expect("expected an active Mini fixture");
+        assert_eq!(view.phase, AuxPhase::ChampSelect);
+        view.game_id
+    }
+
+    #[cfg(test)]
     pub(crate) async fn sample_fixture(&self, app: &AppHandle, client: &Arc<LocalClient>) {
         let generation = self.state.lock().unwrap().generation;
         let sample = self
@@ -1068,6 +1080,7 @@ impl ClientRuntime {
                     instance,
                     phase: session.phase.clone(),
                     session: json!(session),
+                    post_game_queue: post_game::queue_identity(Some(&session)),
                     summoner: json!({"puuid": PLAYER}),
                     companions,
                     aux_activity,
@@ -2018,7 +2031,7 @@ impl ClientRuntime {
             Ok((cached.as_deref().cloned(), cached.is_some(), draft_absent))
         };
         let own_champion = async {
-            if read_aux_draft {
+            if read_aux_draft && raw_phase != "Lobby" {
                 self.read_aux_current_champion(&target).await
             } else {
                 None
@@ -2122,6 +2135,7 @@ impl ClientRuntime {
         } else {
             AuxActivity::Inactive
         };
+        let post_game_queue = post_game::queue_identity(session);
         let gameflow_view = json!(session);
         let use_for_automation = automate && live_selection.is_some() && session.is_some();
         Ok(client.alive().then(|| {
@@ -2129,6 +2143,7 @@ impl ClientRuntime {
                 instance: client.instance,
                 phase: phase.to_owned(),
                 session: gameflow_view,
+                post_game_queue,
                 summoner: json!(summoner),
                 companions,
                 aux_activity,
@@ -2624,7 +2639,7 @@ fn draft_exit_is_confirmed(
                         .is_none_or(|id| AramMode::from_queue_id(id).is_some())
                 })
             }),
-            "ReadyCheck" => room_confirms_exit,
+            "Lobby" | "ReadyCheck" => room_confirms_exit,
             _ => false,
         };
         return requeued && draft_absent;
@@ -2897,6 +2912,7 @@ mod companion_tests {
                 instance,
                 phase: "ChampSelect".to_owned(),
                 session: flow.clone(),
+                post_game_queue: QueueIdentity::Aram(AramMode::Kiwi),
                 summoner: json!({"puuid":"owner"}),
                 companions: CompanionTargets::default(),
                 aux_activity: AuxActivity::project_observed(
@@ -2994,6 +3010,39 @@ mod companion_tests {
     }
 
     #[test]
+    fn owned_lobby_requires_an_absent_draft_before_retiring_a_stale_flow() {
+        let old = DraftIdentity {
+            instance: ClientInstance { pid: 42, created_at: 1 },
+            player: "owner".to_owned(),
+            game_id: 8522,
+            numbered_confirmed: true,
+        };
+        let flow: GameflowSession = serde_json::from_value(json!({
+            "phase":"ChampSelect","gameData":{"gameId":8522,"queue":{"id":2400,"gameMode":"KIWI"}}
+        })).unwrap();
+        let demand = CompanionDemand { aux: true, ..Default::default() };
+        assert!(demand.reads_selection("Lobby", Some(&flow), false));
+        assert!(!CompanionDemand::default().reads_selection("Lobby", Some(&flow), false));
+        let exit = |member, queue, custom, absent| {
+            let room = RoomReads {
+                lobby: Some(json!({
+                    "gameConfig":{"queueId":queue,"isCustom":custom},
+                    "members":[{"puuid":member}]
+                })),
+                ..Default::default()
+            };
+            draft_exit_is_confirmed(
+                "Lobby", &old, Some(&flow), Some(&room), None, absent, &[], &mut None,
+            )
+        };
+        assert!(exit("owner", 2400, false, true));
+        assert!(!exit("owner", 2400, false, false));
+        assert!(!exit("another", 2400, false, true));
+        assert!(!exit("owner", 420, false, true));
+        assert!(!exit("owner", 2400, true, true));
+    }
+
+    #[test]
     fn confirmed_requeue_and_missing_draft_retire_lagged_champ_select_flow() {
         let old = DraftIdentity {
             instance: ClientInstance { pid: 42, created_at: 1 },
@@ -3050,6 +3099,7 @@ mod companion_tests {
                 },
                 phase: phase.to_owned(),
                 session: json!({"gameData":{"gameId":id}}),
+                post_game_queue: QueueIdentity::Unknown,
                 summoner: Value::Null,
                 companions: CompanionTargets::default(),
                 aux_activity: AuxActivity::Inactive,
@@ -3200,6 +3250,7 @@ mod aux_action_tests {
                     instance,
                     phase: "ChampSelect".into(),
                     session: Value::Null,
+                    post_game_queue: QueueIdentity::Unknown,
                     summoner: Value::Null,
                     companions: CompanionTargets::default(),
                     aux_activity: activity,

@@ -306,6 +306,61 @@ fn a_failed_penalty_read_cannot_start_a_search_and_invitee_wait_can_be_disabled(
 }
 
 #[test]
+fn a_cancelled_ready_timer_survives_an_empty_response_but_not_a_new_round() {
+    let mut flow = RoomFlow::default();
+    flow.options.accept = true;
+    flow.options.accept_delay = Duration::from_secs(2);
+    let now = Instant::now();
+    let waiting = snapshot(
+        AuxPhase::ReadyCheck, 2400, "tester", &party(),
+        Some(&json!({"readyCheck":{"playerResponse":"None"}})),
+    ).with_ready_round(7, None);
+    let mut unknown = waiting.clone();
+    unknown.ready = None;
+    let accept = RoomAction::AcceptReadyCheck;
+    flow.observe(Some(&waiting), now, 100);
+    flow.cancel(accept);
+    flow.observe(Some(&unknown), now, 200);
+    flow.observe(Some(&waiting), now, 300);
+    assert_eq!(flow.fields()["willAcceptAt"], -1);
+    assert_eq!(flow.observe(Some(&waiting), now + Duration::from_secs(3), 3300), None);
+    assert!(flow.current(&waiting, accept, false), "manual confirmation remains available");
+    let next = waiting.with_ready_round(8, None);
+    let later = now + Duration::from_secs(4);
+    assert_eq!(flow.observe(Some(&next), later, 4300), None);
+    assert_eq!(flow.observe(Some(&next), later + Duration::from_secs(2), 6300), Some(accept));
+}
+
+#[test]
+fn a_sent_search_rearms_only_after_a_verified_lobby_eligibility_transition() {
+    let mut flow = RoomFlow::default();
+    flow.options.search = true;
+    flow.options.search_delay = Duration::from_secs(2);
+    let now = Instant::now();
+    let active = snapshot(AuxPhase::Lobby, 2400, "tester", &party(), None);
+    let start = RoomAction::StartMatchmaking;
+    flow.observe(Some(&active), now, 1000);
+    flow.mark_sent(start);
+    let mut lobby = active.clone();
+    lobby.can_start = None;
+    flow.observe(Some(&lobby), now, 1000);
+    flow.observe(Some(&active), now, 1000);
+    assert_eq!(flow.fields()["willSearchMatchAt"], -1);
+    lobby.can_start = Some(false);
+    flow.observe(Some(&lobby), now, 1000);
+    flow.observe(Some(&active), now, 1000);
+    assert_eq!(flow.fields()["willSearchMatchAt"], 3000);
+    assert_eq!(flow.observe(Some(&active), now + Duration::from_secs(2), 3000), Some(start));
+    assert!(flow.current(&active, start, true));
+    flow.mark_sent(start);
+    assert_eq!(flow.observe(Some(&active), now + Duration::from_secs(5), 6000), None);
+    flow.options.search = false;
+    flow.observe(Some(&lobby), now, 6000);
+    flow.observe(Some(&active), now, 7000);
+    assert_eq!(flow.fields()["willSearchMatchAt"], -1);
+}
+
+#[test]
 fn an_unconfirmed_poll_does_not_repeat_a_write_or_revive_a_user_cancelled_timer() {
     let mut room = RoomFlow::default();
     room.options.accept = true;

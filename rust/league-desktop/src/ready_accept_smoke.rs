@@ -1575,7 +1575,7 @@ fn new_pending_ready_check_restarts_accept_delay_after_delete_create() {
 #[test]
 #[ignore = "requires a disposable Windows desktop runner; rejects stale search readiness"]
 fn missing_direct_ready_check_never_accepts_stale_search_pending() {
-    let mut fixture = ReadyFixture::start(450);
+    let fixture = ReadyFixture::start(450);
     let (app, _client) = app_with_runtime(&fixture);
     let app_handle = app.handle().clone();
     tauri::async_runtime::block_on(async {
