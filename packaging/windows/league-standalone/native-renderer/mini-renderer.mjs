@@ -101,12 +101,29 @@ const resources = useGameResourceProvider()`]
     ['            <ChampionIcon\n              class="current-champion', '            <ChampionIcon\n              v-if="lcs.champSelect.currentChampion || !selectionBlocked"\n              class="current-champion'],
     [':champion-id="lcs.champSelect.currentChampion || -1"', ':champion-id="lcs.champSelect.currentChampion || -1" :data-champion-id="lcs.champSelect.currentChampion"'],
     ['<div class="grid grid-cols-5 gap-1">', '<div v-if="combinedChampions" class="bench grid grid-cols-5 gap-1">'],
-    [':disabled="rerollsRemaining === 0 || isRerolling"\n            size="tiny"', ':disabled="pending || selectionBlocked || rerollsRemaining === 0 || isRerolling"\n            size="tiny"'],
-    [':disabled="rerollsRemaining === 0 || isRerolling"\n            @click="() => handleReroll(true)"', ':disabled="pending || selectionBlocked || rerollsRemaining === 0 || isRerolling"\n            @click="() => handleReroll(true)"'],
+    ['if (!lcs.champSelect.session?.benchEnabled) {',
+      'if (!lcs.champSelect.session?.benchEnabled && !lcs.champSelect.session?.benchChampions?.length) {'],
+    ['class="size-8 cursor-pointer rounded-sm', 'class="size-8 rounded-sm'],
+    ['const originalBenchChampions = lcs.champSelect.session.benchChampions || []',
+      'const originalBenchChampions = (lcs.champSelect.session.benchChampions || []).filter(c => c.championId !== lcs.champSelect.currentChampion)'],
+    ['  if (!championId || !lcs.champSelect.session) {',
+      '  if (!championId || !lcs.champSelect.session || championId === lcs.champSelect.currentChampion) {'],
+    ['const isSwappingOrPicking = ref(false)', `const isSwappingOrPicking = ref(false)
+const canChooseCard = (championId: number) =>
+  !pending.value && !cardBlocked.value && lcs.champSelect.session?.benchEnabled === true &&
+  canUseBench.value && isChampionSwappable(championId)
+const rerollBlocked = computed(() =>
+  pending.value || selectionBlocked.value || !lcs.champSelect.session?.allowRerolling ||
+  rerollsRemaining.value === 0 || isRerolling.value)`],
+    ['const handleReroll = async (grabBack = false) => {\n  if (isRerolling.value) {',
+      'const handleReroll = async (grabBack = false) => {\n  if (rerollBlocked.value) {'],
+    [':disabled="rerollsRemaining === 0 || isRerolling"\n            size="tiny"', ':disabled="rerollBlocked"\n            size="tiny"'],
+    [':disabled="rerollsRemaining === 0 || isRerolling"\n            @click="() => handleReroll(true)"', ':disabled="rerollBlocked"\n            @click="() => handleReroll(true)"'],
     ['            :title="\n              t(\'auxWindow.championBench.reroll\'', '            data-action="reroll"\n            :title="\n              t(\'auxWindow.championBench.reroll\''],
     ['            :title="\n              t(\'auxWindow.championBench.charity\'', '            data-action="charity-reroll"\n            :title="\n              t(\'auxWindow.championBench.charity\''],
     [`                  'cursor-not-allowed grayscale-[0.8]':
-                    !isChampionSwappable(c.championId) || !canUseBench`, `                  'cursor-not-allowed': pending || cardBlocked || !canUseBench || !isChampionSwappable(c.championId),
+                    !isChampionSwappable(c.championId) || !canUseBench`, `                  'cursor-pointer': canChooseCard(c.championId),
+                  'cursor-not-allowed': !canChooseCard(c.championId),
                   'grayscale-[0.8]':
                     (view?.pickableChampionIds != null && !isChampionSwappable(c.championId)) ||
                     (view?.timerPhase && !canUseBench)`],
@@ -115,14 +132,14 @@ const resources = useGameResourceProvider()`]
               @click.right="handleBenchSwapOrPick(c.championId, false)"`, `              :champion-id="c.championId"
               :data-champion-id="c.championId"
               :aria-label="lcs.gameData.championName(c.championId)"
-              :aria-disabled="pending || cardBlocked || !canUseBench || !isChampionSwappable(c.championId)"
-              :tabindex="!pending && !cardBlocked && canUseBench && isChampionSwappable(c.championId) ? 0 : -1"
+              :aria-disabled="!canChooseCard(c.championId)"
+              :tabindex="canChooseCard(c.championId) ? 0 : -1"
               role="button"
               @click="() => handleBenchSwapOrPick(c.championId)"
               @keydown.enter.prevent="handleBenchSwapOrPick(c.championId)"
               @keydown.space.prevent="handleBenchSwapOrPick(c.championId)"
               @contextmenu.prevent="handleBenchSwapOrPick(c.championId, false)"`],
-    ['  if (!isChampionSwappable(championId)) {', '  if (pending.value || cardBlocked.value || !canUseBench.value || !isChampionSwappable(championId)) {'],
+    ['  if (!isChampionSwappable(championId)) {', '  if (!canChooseCard(championId)) {'],
     [`      const firstPickAction = lcs.champSelect
         .session!.actions.flat()
         .find(
@@ -234,10 +251,7 @@ const formatMatchmakingSearchText = (search: NonNullable<typeof lcs.matchmaking.
     const remaining = t('auxWindow.lounge.panel.wait') + ' ' + Number(wait.toFixed(1)) + ' s'
     return penalty != null && penalty > 0 ? remaining + ' (' + Number(penalty.toFixed(1)) + ' s)' : remaining
   }
-  const limit = agfs.settings.autoMatchmakingRematchStrategy === 'fixed-duration'
-    ? ' (' + t('auxWindow.lounge.panel.atMost') + ' ' + agfs.settings.autoMatchmakingRematchFixedDuration + ' s)'
-    : ''
-  return elapsed + limit + (search.estimatedQueueTime == null ? '' : ' / ' + search.estimatedQueueTime.toFixed(1) + ' s')
+  return elapsed + (search.estimatedQueueTime == null ? '' : ' / ' + search.estimatedQueueTime.toFixed(1) + ' s')
 }
 `],
   'components/ChampSelectOperations.vue': ['const dodgeLoop = async () =>', `

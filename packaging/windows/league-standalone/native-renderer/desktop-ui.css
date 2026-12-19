@@ -1,0 +1,93 @@
+/* Main webview only. Keep the compact Mini and its 340 × 420 hit targets independent. */
+:root {
+  --hk-canvas: #f2f2f7;
+  --hk-surface: #fff;
+  --hk-bar: #e9eaf1;
+  --hk-ink: #17171b;
+  --hk-secondary: #5f606a;
+  --hk-line: #3c3c4326;
+  --hk-action: #0064ce;
+  --hk-tint: #007aff18;
+  --hk-positive: #188344;
+  --hk-corner: 17px;
+  --hk-width: 960px;
+  --hk-gutter: clamp(20px, 4vw, 48px);
+}
+[data-theme='dark'] {
+  --hk-canvas: #101013;
+  --hk-surface: #1e1e22;
+  --hk-bar: #17171b;
+  --hk-ink: #fafafd;
+  --hk-secondary: #b0b0bb;
+  --hk-line: #ebebf525;
+  --hk-action: #63b1ff;
+  --hk-tint: #0a84ff29;
+  --hk-positive: #30d158;
+}
+/* A custom palette still owns its accent and surface colours. */
+[data-theme-id]:not([data-theme-id='light']):not([data-theme-id='dark']) {
+  --hk-canvas: var(--la-background-color-primary);
+  --hk-surface: color-mix(in srgb, var(--la-background-color-primary) 93%, var(--la-color-text-themed, #888));
+  --hk-bar: color-mix(in srgb, var(--la-background-color-primary) 96%, var(--la-color-text-themed, #888));
+  --hk-ink: var(--la-color-text-themed, inherit);
+  --hk-secondary: color-mix(in srgb, var(--la-color-text-themed, currentColor) 74%, transparent);
+}
+.app-frame {
+  font-family: system-ui, "Segoe UI Variable", "Microsoft YaHei UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+.app-frame.use-plain-bg:not(.mica) { background-color: var(--hk-canvas); }
+.app-frame .app-frame__left .app-sidebar {
+  background: var(--hk-bar);
+  box-shadow: inset -1px 0 var(--hk-line);
+}
+.app-frame:not(.use-plain-bg) .app-frame__left .app-sidebar {
+  background: color-mix(in srgb, var(--hk-bar) 86%, transparent);
+}
+.app-frame .app-sidebar .sidebar-menu .indicator-rail { display: none; }
+.app-frame .app-sidebar .menu-item .menu-item__inner {
+  border-radius: 11px;
+  transition: background-color 120ms ease-out;
+}
+.app-frame .app-sidebar .menu-item.active:not(.disabled) .menu-item__inner {
+  background: var(--hk-tint);
+}
+.app-frame .app-sidebar .menu-item.active:not(.disabled) :is(.menu-item__icon, .menu-item__label) {
+  color: var(--hk-action);
+  font-weight: 650;
+}
+.app-frame .app-sidebar .menu-item:not(.disabled, .active) .menu-item__label { color: var(--hk-ink); }
+.app-frame .app-sidebar .menu-item:not(.disabled, .active) .menu-item__icon { color: var(--hk-secondary); }
+.app-frame .app-sidebar .menu-item:focus-visible { outline: none; }
+.app-frame .app-sidebar .menu-item:focus-visible .menu-item__inner,
+.app-frame :is(button, [role='switch']):focus-visible {
+  outline: 2px solid var(--hk-action);
+  outline-offset: -2px;
+}
+.app-frame .settings-section, .n-modal .settings-section { --settings-row-x-padding: 16px; }
+:is(.app-frame, .n-modal) .settings-section:not(.settings-section--no-bg) .settings-section-body {
+  background: var(--hk-surface);
+  border-radius: var(--hk-corner);
+}
+:is(.app-frame, .n-modal) .settings-section-title {
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--hk-secondary);
+}
+:is(.app-frame, .n-modal) .n-switch:not(.n-switch--disabled).n-switch--active .n-switch__rail {
+  background-color: var(--hk-positive);
+}
+:is(.app-frame, .n-modal) .n-input:not(.n-input--textarea) {
+  border-radius: 11px;
+}
+:is(.app-frame, .n-modal) .n-button:not(.n-button--text, .n-button--quaternary) {
+  border-radius: 999px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-frame .app-sidebar *, .app-frame .n-switch *, .app-frame .fade-enter-active,
+  .app-frame .fade-leave-active { transition: none !important; }
+}
+@media (forced-colors: active) {
+  .app-frame .app-sidebar .menu-item.active .menu-item__inner { border: 1px solid Highlight; }
+  .app-frame .app-sidebar .menu-item:focus-visible .menu-item__inner { outline-color: Highlight; }
+}

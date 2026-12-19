@@ -27,9 +27,9 @@
             <LcuImage class="match-icon" :src="championIconUri(match.championId)" aria-hidden="true" />
             <div class="match-champion">
               <strong>{{ client.gameData.championName(match.championId) }}</strong>
-              <span>{{ match.gameMode === 'KIWI' ? (english ? 'ARAM Mayhem' : '符文大乱斗') : (english ? 'ARAM' : '极地大乱斗') }}</span>
+              <span>{{ match.gameMode === 'KIWI' ? (english ? 'ARAM Mayhem' : '海克斯大乱斗') : (english ? 'ARAM' : '极地大乱斗') }}</span>
             </div>
-            <strong class="match-outcome">{{ outcomeText[match.outcome][english ? 1 : 0] }}</strong>
+            <strong class="match-outcome" :data-outcome="match.outcome">{{ outcomeText[match.outcome][english ? 1 : 0] }}</strong>
             <span class="match-score" :aria-label="scoreLabel(match)">{{ match.kills }} / {{ match.deaths }} / {{ match.assists }}</span>
             <div class="match-time">
               <time :datetime="new Date(match.startedAt).toISOString()">{{ matchDate.format(match.startedAt) }}</time>
@@ -191,39 +191,41 @@ async function openPlayer(puuid: string, sgpServerId: string | null, setCurrent 
   width: 100%;
   height: 100%;
   min-height: 0;
-  max-width: 1160px;
+  max-width: var(--hk-width);
   margin: 0 auto;
-  padding: 20px clamp(18px, 4vw, 42px) 24px;
+  padding: 20px var(--hk-gutter) 24px;
 }
 .native-page { overflow-y: auto; }
 .search-status {
-  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
-  border-radius: 8px;
-  padding: 16px;
-  background: var(--la-background-color-secondary, var(--la-background-color-primary));
+  color: var(--hk-ink);
 }
-h1 { margin: 0 0 8px; font-size: 25px; line-height: 1.3; font-weight: 650; }
+h1 { margin: 0 0 20px; font-size: 30px; line-height: 1.2; letter-spacing: -.02em; font-weight: 700; }
 p { margin: 0; font-size: 13px; line-height: 1.5; }
-.native-search { display: flex; gap: 8px; max-width: 540px; }
+.native-search { display: flex; gap: 12px; align-items: center; }
+.native-search :deep(.n-input) { background: var(--hk-surface); }
+.native-search :deep(.n-button) { min-width: 72px; }
 .search-message, .player-result { margin-top: 12px; }
 .player-result { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 14px; }
 .player-result span { opacity: .72; }
 .recent-aram { margin-top: 20px; }
 .recent-aram h2 { margin: 0 0 6px; font-size: 16px; font-weight: 650; }
-.match-list { margin: 0; padding: 0; list-style: none; }
+.match-list { margin: 0; padding: 0 18px; list-style: none; background: var(--hk-surface); border-radius: var(--hk-corner); }
 .match-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 14px;
-  padding: 8px 0;
-  border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  padding: 12px 0;
   font-size: 13px;
 }
-.match-icon { width: 34px; height: 34px; object-fit: cover; border-radius: 5px; }
+.match-row + .match-row { border-top: 1px solid var(--hk-line); }
+.match-icon { width: 38px; height: 38px; object-fit: cover; border-radius: 10px; }
 .match-champion { display: flex; flex: 1; flex-direction: column; min-width: 110px; }
 .match-champion span, .match-time { opacity: .72; }
 .match-outcome { min-width: 44px; }
+.match-outcome[data-outcome="win"] { color: var(--hk-action); }
+.match-outcome[data-outcome="loss"] { color: #c23b40; }
+[data-theme="dark"] .match-outcome[data-outcome="loss"] { color: #ff7873; }
 .match-score { min-width: 82px; font-variant-numeric: tabular-nums; }
 .match-time { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0 10px; }
 </style>

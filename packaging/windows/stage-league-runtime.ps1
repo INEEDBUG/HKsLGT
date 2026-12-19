@@ -800,6 +800,10 @@ try {
     & (Join-Path $PSScriptRoot 'league-standalone/stage.ps1') -SourceRoot $source
     & $node (Join-Path $PSScriptRoot 'league-standalone/native-renderer/build.mjs') $source $OutputDir
     if ($LASTEXITCODE -ne 0) { throw 'Native League renderer build failed.' }
+    foreach ($entry in 'main-window.html','aux-window.html','opgg-window.html','league.ico','resg-display.js') {
+      $asset = Get-Item -LiteralPath (Join-Path $OutputDir $entry) -ErrorAction Stop
+      if ($asset.PSIsContainer -or !$asset.Length) { throw "Missing renderer asset: $entry" }
+    }
   } finally { Pop-Location }
 } finally {
   if ($nativeDependencyLink -and (Test-Path -LiteralPath $nativeDependencyLink)) {

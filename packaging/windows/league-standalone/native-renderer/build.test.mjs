@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import test from 'node:test'
 
 import { createNativeRendererConfig } from './build.mjs'
-import { MINI_ACTIVITY_MODULE } from './mini-renderer.mjs'
+import { MINI_ACTIVITY_MODULE, patchNativeMini } from './mini-renderer.mjs'
 
 const stagedSource = resolve('staged-league-fixture')
 const outDir = resolve('native-webview-dist')
@@ -171,6 +171,83 @@ test('native OP.GG keeps the local shell and opens the official guide only throu
   assert.doesNotMatch(html, /https:|ws:/)
 })
 
+test('the native automation page keeps live room switches and explains inactive options', () => {
+  const config = createNativeRendererConfig({}, stagedSource, outDir)
+  const file = join(config.root, 'src-main-window/views/automation/AutoGameflow.vue')
+  const supported = [
+    'AutoAcceptEnabled', 'AutoAcceptDelaySeconds', 'AutoHonorEnabled', 'PlayAgainEnabled',
+    'AutoMatchmakingEnabled', 'AutoMatchmakingMinimumMembers', 'AutoMatchmakingDelaySeconds',
+    'AutoMatchmakingWaitForInvitees'
+  ]
+  const liveRows = supported.map((name) => `          <NSwitch @update:value="(v) => shard.set${name}(v)" />`).join('\n')
+  const source = `<template>
+  <div>
+    <NScrollbar>
+      <div>
+        <SettingsSection>
+${liveRows}
+          <SettingsRow
+            :label="t('automation.gameflow.autoMatchmakingRematchStrategy.label')"
+          >
+            <NRadioGroup @update:value="shard.setAutoMatchmakingRematchStrategy" />
+          </SettingsRow>
+        </SettingsSection>
+        <SettingsSection>
+          <NSwitch @update:value="shard.setAutoReconnectEnabled" />
+          <NSwitch @update:value="shard.setAutoSendARAMTeamSideEnabled" />
+        </SettingsSection>
+      </div>
+    </NScrollbar>
+  </div>
+</template>
+<script setup lang="ts">
+const handleChangeInvitationStrategy = () => shard.setInvitationHandlingStrategies({})
+</script>`
+  const native = config.plugins[0].transform(source, file).code
+  assert.ok(native.includes(liveRows))
+  assert.match(native, /Automatic rematching.*unavailable in this version/)
+  assert.match(native, /本版本暂未支持自动重新匹配/)
+  assert.match(native, /const store = useAutoGameflowStore\(\)/)
+  assert.match(native, /const shard = useInstance\(AutoGameflowRenderer\)/)
+  assert.doesNotMatch(native, /setAutoMatchmakingRematchStrategy|setAutoReconnectEnabled|setAutoSendARAMTeamSideEnabled|setInvitationHandlingStrategies/)
+  assert.throws(() => config.plugins[0].transform(source.replace('shard.setAutoSendARAMTeamSideEnabled', ''), file), /Unexpected native gameflow options/)
+})
+
+test('the miscellaneous automation tab explains unavailable reply and invitation actions', () => {
+  const config = createNativeRendererConfig({}, stagedSource, outDir)
+  const file = join(config.root, 'src-main-window/views/automation/AutoMisc.vue')
+  const source = `<template><NButton @click="save" /><NButton @click="invite" /></template>
+<script setup lang="ts">
+const save = async () => { await am.setAutoReplyText(tempText.value) }
+const invite = async () => { await ag.setFriendsToBeInvited(newList) }
+</script>`
+  const native = config.plugins[0].transform(source, file).code
+  assert.match(native, /Automatic private chat replies and scheduled friend invitations are unavailable/)
+  assert.match(native, /本版本暂未支持私聊自动回复及预约邀请好友/)
+  assert.match(native, /app.settings.locale.startsWith\('zh'\)/)
+  assert.doesNotMatch(native, /setAutoReplyText|setFriendsToBeInvited|@click/)
+})
+
+test('Mini queue time reports actual elapsed, estimate and penalty without a legacy rematch cap', () => {
+  const adapter = readFileSync(new URL('./mini-renderer.mjs', import.meta.url), 'utf8')
+  const formatSource = adapter.match(/const formatMatchmakingSearchText = [\s\S]*?\n}/)?.[0]
+  assert.ok(formatSource)
+  const elapsed = { value: 5.2 }
+  const wait = { value: 0 }
+  const penalty = { value: 0 }
+  const format = new Function('elapsedQueueSeconds', 'penaltyTime', 'penaltyTotalTime', 't',
+    `${stripTypeScriptTypes(formatSource)}\nreturn formatMatchmakingSearchText`
+  )(elapsed, wait, penalty, () => 'Wait')
+  assert.equal(format({ timeInQueue: 5, estimatedQueueTime: 20 }), '5.2 s / 20.0 s')
+  assert.equal(format({ timeInQueue: 5 }), '5.2 s')
+  elapsed.value = null
+  assert.equal(format({ timeInQueue: 4 }), '4.0 s')
+  wait.value = 2
+  penalty.value = 5
+  assert.equal(format({ timeInQueue: 4 }), 'Wait 2 s (5 s)')
+  assert.doesNotMatch(formatSource, /autoMatchmakingRematch|atMost/)
+})
+
 test('the native Mini keeps the original lounge and champion-selection components', () => {
   const config = createNativeRendererConfig({}, stagedSource, outDir)
   const indicator = join(config.root, 'src-aux-window/views/Indicator.vue')
@@ -246,6 +323,112 @@ import { NScrollbar } from 'naive-ui'
   for (const required of ['BenchChampionsMini','ChampSelectActions','AutomationPlan','SkinSelectionMini','ChampSelectOperations']) {
     assert.ok(native.includes(original.match(new RegExp('<' + required + '[^>]*>'))[0]))
   }
+})
+
+test('Mini bench controls respect current champion and reroll capability', async () => {
+  // Exercise the relevant pinned component fragments without requiring an upstream checkout.
+  const original = `<template>
+  <NButton
+            :disabled="rerollsRemaining === 0 || isRerolling"
+            size="tiny" />
+  <NButton
+            :disabled="rerollsRemaining === 0 || isRerolling"
+            @click="() => handleReroll(true)" />
+  <ChampionIcon
+              class="size-8 cursor-pointer rounded-sm border border-black/10 dark:border-white/10"
+              :class="[{
+                  'cursor-not-allowed grayscale-[0.8]':
+                    !isChampionSwappable(c.championId) || !canUseBench
+              }]"
+              :champion-id="c.championId"
+              @click="() => handleBenchSwapOrPick(c.championId)"
+              @click.right="handleBenchSwapOrPick(c.championId, false)" />
+</template>
+<script setup lang="ts">
+const combinedChampions = computed(() => {
+  if (!lcs.champSelect.session?.benchEnabled) {
+    return null
+  }
+
+  const originalBenchChampions = lcs.champSelect.session.benchChampions || []
+  return originalBenchChampions
+})
+const isChampionSwappable = (championId: number) => {
+  if (!championId || !lcs.champSelect.session) {
+    return false
+  }
+  return lcs.champSelect.currentPickableChampionIds.has(championId)
+}
+const isRerolling = ref(false)
+const isSwappingOrPicking = ref(false)
+const handleBenchSwapOrPick = async (championId: number) => {
+  if (!isChampionSwappable(championId)) {
+    return
+  }
+  await run('swapBenchChampion', championId)
+}
+const handleReroll = async (grabBack = false) => {
+  if (isRerolling.value) {
+    return
+  }
+  await run(grabBack ? 'charityReroll' : 'reroll')
+}
+</script>`
+  const rendererRoot = join(stagedSource, 'src/renderer')
+  const filename = join(rendererRoot, 'src-aux-window/components/BenchChampionsMini.vue').replaceAll('\\', '/')
+  const native = patchNativeMini(original, filename, rendererRoot, (code, anchor, replacement) => code.replace(anchor, replacement))
+  assert.doesNotMatch(native, /class="size-8 cursor-pointer/)
+  assert.match(native, /'cursor-pointer': canChooseCard\(c\.championId\)/)
+  assert.match(native, /'cursor-not-allowed': !canChooseCard\(c\.championId\)/)
+  assert.match(native, /:aria-disabled="!canChooseCard\(c\.championId\)"/)
+  assert.match(native, /:tabindex="canChooseCard\(c\.championId\) \? 0 : -1"/)
+  assert.match(native, /@contextmenu\.prevent="handleBenchSwapOrPick\(c\.championId, false\)"/)
+  assert.equal([...native.matchAll(/:disabled="rerollBlocked"/g)].length, 2)
+
+  const script = stripTypeScriptTypes(native.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1], { mode: 'transform' })
+  const create = new Function('lcs', 'pending', 'selectionBlocked', 'cardBlocked', 'canUseBench', 'rerollsRemaining', 'run', 'ref', 'computed',
+    `${script}\nreturn { combinedChampions, canChooseCard, rerollBlocked, handleBenchSwapOrPick, handleReroll }`)
+  const lcs = { champSelect: {
+    currentChampion: 22,
+    currentPickableChampionIds: new Set([22, 103]),
+    session: { benchEnabled: true, benchChampions: [{ championId: 22 }, { championId: 103 }], allowRerolling: false }
+  } }
+  const pending = { value: false }
+  const remaining = { value: 2 }
+  const calls = []
+  const bench = create(lcs, pending, { value: false }, { value: false }, { value: true }, remaining,
+    async (...args) => { calls.push(args) }, (value) => ({ value }), (getter) => ({ get value() { return getter() } }))
+  assert.deepEqual(bench.combinedChampions.value, [{ championId: 103 }])
+  lcs.champSelect.session.benchEnabled = false
+  assert.deepEqual(bench.combinedChampions.value, [{ championId: 103 }])
+  assert.equal(bench.canChooseCard(103), false)
+  await bench.handleBenchSwapOrPick(103)
+  assert.deepEqual(calls, [])
+  lcs.champSelect.session.benchEnabled = true
+  assert.equal(bench.canChooseCard(22), false)
+  assert.equal(bench.canChooseCard(103), true)
+  await bench.handleBenchSwapOrPick(22)
+  await bench.handleBenchSwapOrPick(103)
+  assert.deepEqual(calls.splice(0), [['swapBenchChampion', 103]])
+  assert.equal(bench.rerollBlocked.value, true)
+  await bench.handleReroll()
+  await bench.handleReroll(true)
+  assert.deepEqual(calls, [])
+
+  lcs.champSelect.session.allowRerolling = true
+  assert.equal(bench.rerollBlocked.value, false)
+  await bench.handleReroll()
+  await bench.handleReroll(true)
+  assert.deepEqual(calls.splice(0), [['reroll'], ['charityReroll']])
+  pending.value = true
+  assert.equal(bench.canChooseCard(103), false)
+  await bench.handleBenchSwapOrPick(103)
+  await bench.handleReroll()
+  assert.deepEqual(calls, [])
+  assert.equal(bench.rerollBlocked.value, true)
+  pending.value = false
+  remaining.value = 0
+  assert.equal(bench.rerollBlocked.value, true)
 })
 
 test('Mini actions wait for current activity, send scoped payloads once and surface rejections', async () => {

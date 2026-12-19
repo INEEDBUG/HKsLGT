@@ -2,44 +2,49 @@
   <NScrollbar>
     <main class="league-overview">
       <h1>{{ english ? 'Overview' : '总览' }}</h1>
-      <section class="client-panel" aria-live="polite">
-        <img class="league-game-mark" :src="leagueLogo" alt="" />
-        <div>
-          <strong>{{ clientStatus }}</strong>
-          <p>{{ phase }}</p>
-        </div>
-      </section>
-
       <section class="overview-panel client-launchers" aria-labelledby="league-launchers">
-        <h2 id="league-launchers">{{ english ? 'Launch League' : '启动英雄联盟' }}</h2>
-        <div v-if="launchers.length" class="launcher-list">
+        <div class="client-panel" aria-live="polite">
+          <div class="game-badge">
+            <img class="league-game-mark" :src="leagueLogo" alt="" />
+            <span :class="{ online: client.isConnected, connecting: client.isConnecting }"></span>
+          </div>
+          <div>
+            <h2 id="league-launchers">{{ clientStatus }}</h2>
+            <p>{{ phase }}</p>
+          </div>
+        </div>
+        <div v-if="launchers.length" class="launcher-list" role="group"
+          :aria-label="english ? 'Launch League' : '启动英雄联盟'">
           <button v-for="launcher in launchers" :key="launcher.id" type="button"
             :data-client-launcher="launcher.id" class="launcher-button"
             :disabled="launching !== null" :aria-busy="launching === launcher.id"
             @click="launchClient(launcher)">
             <img :src="launcher.icon" alt="" />
             <span class="launcher-name">
-              <strong>{{ launcher.name }}</strong>
+              <strong>{{ launching === launcher.id ? (english ? 'Launching…' : '正在启动…') : launcher.name }}</strong>
               <span class="launcher-path" :title="launcher.path">{{ launcher.path }}</span>
             </span>
           </button>
         </div>
-        <p v-else>{{ english ? 'No supported League client installation was found.' : '未找到可启动的英雄联盟客户端。' }}</p>
+        <p v-else-if="!client.isConnected" class="missing-client">{{ english ? 'No supported League client installation was found.' : '未找到可启动的英雄联盟客户端。' }}</p>
       </section>
 
       <div class="overview-columns">
-        <section class="overview-panel">
+        <section>
           <h2>{{ english ? 'Quick settings' : '常用功能' }}</h2>
-          <div class="settings-row" v-for="setting in quickSettings" :key="setting.id">
-            <div><strong>{{ setting.label }}</strong><p>{{ setting.description }}</p></div>
-            <NSwitch :aria-label="setting.label" :value="setting.value"
-              @update:value="(value) => changeSetting(setting.apply, value)" />
+          <div class="overview-panel">
+          <div class="quick-row" v-for="setting in quickSettings" :key="setting.id">
+            <div><strong>{{ setting.label }}</strong><p :id="'quick-' + setting.id">{{ setting.description }}</p></div>
+            <NSwitch :aria-label="setting.label" :aria-describedby="'quick-' + setting.id"
+              :value="setting.value" :loading="saving[setting.id]"
+              @update:value="(value) => changeSetting(setting, value)" />
+          </div>
           </div>
         </section>
 
-        <section class="overview-panel">
+        <section>
           <h2>RESG</h2>
-          <div class="resg-panel">
+          <div class="overview-panel resg-panel">
             <strong>{{ english ? 'Hextech ARAM' : '海克斯大乱斗' }}</strong>
             <p>{{ english ? 'View builds and augments for the current champion.' : '跟随当前英雄，查看出装与强化。' }}</p>
             <div class="resg-actions">
@@ -52,12 +57,12 @@
         </section>
       </div>
 
-      <section class="overview-panel" aria-labelledby="league-lookup">
-        <h2 id="league-lookup">{{ english ? 'Player lookup' : '玩家查询' }}</h2>
-        <NButton type="primary" @click="router.push({ name: 'league-lookup' })">
-          {{ english ? 'Open player lookup' : '打开查询' }}
-        </NButton>
-      </section>
+      <button type="button" class="overview-panel lookup-row" @click="router.push({ name: 'league-lookup' })">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="10" cy="10" r="7"/><path d="m15 15 6 6" stroke-linecap="round"/>
+        </svg>
+        {{ english ? 'Player lookup' : '玩家查询' }}
+      </button>
 
       <footer>
         <NButton size="small" text @click="openSettingsModal('about')">{{ english ? 'About the Toolbox' : '关于工具箱' }}</NButton>
@@ -81,7 +86,7 @@ import { useLeagueClientStore } from '@renderer-shared/shards/league-client/stor
 import { WindowManagerRenderer } from '@renderer-shared/shards/window-manager'
 import { useAuxWindowStore } from '@renderer-shared/shards/window-manager/store'
 import { NButton, NScrollbar, NSwitch, useMessage } from 'naive-ui'
-import { computed, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
 import ResgWindowButton from '@main-window/components/resg-window/ResgWindowButton.vue'
@@ -130,7 +135,7 @@ const launchers = computed(() => {
       start: () => clientInstallation.launchDefaultRiotClient()
     }
   ]
-  return options.filter((option): option is Launcher & { path: string } => option.path !== null)
+  return options.filter((option): option is Launcher & { path: string } => Boolean(option.path?.trim()))
 })
 
 async function launchClient(launcher: Launcher) {
@@ -156,8 +161,16 @@ const phase = computed(() => {
   switch (client.gameflow.phase) {
     case 'Lobby': return english.value ? 'In lobby' : '当前在大厅'
     case 'Matchmaking': return english.value ? 'Finding match' : '正在匹配'
+    case 'ReadyCheck': return english.value ? 'Match found' : '对局确认中'
     case 'ChampSelect': return english.value ? 'Champion select' : '选人阶段'
+    case 'GameStart': return english.value ? 'Starting match' : '正在进入对局'
     case 'InProgress': return english.value ? 'In a match' : '对局进行中'
+    case 'Reconnect': return english.value ? 'Reconnect available' : '可重新连接对局'
+    case 'WatchInProgress': return english.value ? 'Spectating' : '正在观战'
+    case 'WaitingForStats': return english.value ? 'Waiting for results' : '正在等待战绩'
+    case 'PreEndOfGame':
+    case 'EndOfGame': return english.value ? 'Post-game' : '对局结算中'
+    case 'TerminatedInError': return english.value ? 'Match interrupted' : '对局异常中止'
     default: return english.value ? 'Ready to use' : '工具箱可用'
   }
 })
@@ -177,11 +190,16 @@ const quickSettings = computed(() => [
   }
 ])
 
-async function changeSetting(apply: (value: boolean) => Promise<unknown>, value: boolean) {
+const saving = reactive<Record<string, boolean>>({})
+async function changeSetting(setting: (typeof quickSettings.value)[number], value: boolean) {
+  if (saving[setting.id]) return
+  saving[setting.id] = true
   try {
-    await apply(value)
+    await setting.apply(value)
   } catch {
     message.error(english.value ? 'Setting could not be saved.' : '设置未能保存。')
+  } finally {
+    saving[setting.id] = false
   }
 }
 
@@ -189,56 +207,67 @@ async function changeSetting(apply: (value: boolean) => Promise<unknown>, value:
 
 <style scoped>
 .league-overview {
-  --overview-border: color-mix(in srgb, currentColor 14%, transparent);
-  --overview-surface: var(--la-background-color-secondary, var(--la-background-color-primary));
-  max-width: 1160px;
+  max-width: var(--hk-width);
+  box-sizing: border-box;
   margin: 0 auto;
-  padding: 20px clamp(18px, 4vw, 42px) 24px;
+  padding: 20px var(--hk-gutter) 28px;
+  color: var(--hk-ink);
+  font-size: 14px;
+  line-height: 1.45;
 }
-h1 { margin: 0 0 18px; font-size: 25px; line-height: 1.3; font-weight: 650; }
-h2 { margin: 0 0 12px; font-size: 15px; line-height: 1.4; font-weight: 650; }
-p { margin: 4px 0 0; opacity: .76; line-height: 1.5; font-size: 12px; }
-.client-panel, .overview-panel {
-  border: 1px solid var(--overview-border);
-  border-radius: 8px;
-  padding: 16px;
-  background: var(--overview-surface);
+h1 { margin: 0 0 20px; font-size: 30px; line-height: 1.2; letter-spacing: -.02em; font-weight: 700; }
+h2 { margin: 0 0 8px 16px; font-size: 14px; color: var(--hk-secondary); font-weight: 550; }
+strong { font-weight: 600; font-size: 15px; }
+p { margin: 3px 0 0; color: var(--hk-secondary); font-size: 13px; }
+.overview-panel { border-radius: var(--hk-corner); background: var(--hk-surface); padding: 0 18px; }
+.client-panel, .launcher-button, .quick-row, .lookup-row, .resg-actions, footer {
+  display: flex; align-items: center; gap: 12px;
 }
-.client-panel { display: flex; gap: 14px; align-items: center; }
-.league-game-mark {
-  display: block;
-  inline-size: 36px;
-  block-size: 36px;
+.client-panel { gap: 16px; padding: 18px 0; }
+.client-panel h2 { color: inherit; font-size: 17px; font-weight: 650; margin: 0; }
+.game-badge {
+  position: relative;
+  padding: 7px;
+  border-radius: 13px;
+  background: #122230;
   flex: none;
-  object-fit: contain;
 }
-.client-launchers { margin-top: 16px; }
-.launcher-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 178px), 1fr)); gap: 8px; }
-.launcher-button {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 12px;
-  min-height: 48px;
-  border: 1px solid var(--overview-border);
-  border-radius: 6px;
-  background: transparent;
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
+.league-game-mark { width: 32px; height: 32px; object-fit: contain; display: block; }
+.game-badge span {
+  position: absolute; right: -3px; bottom: -3px;
+  border: 3px solid var(--hk-surface); border-radius: 50%;
+  width: 15px; height: 15px; box-sizing: border-box; background: #8e8e93;
 }
-.launcher-button:hover:not(:disabled) { background: color-mix(in srgb, currentColor 6%, transparent); }
-.launcher-button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.game-badge .connecting { background: #ff9f0a; }
+.game-badge .online { background: var(--hk-positive); }
+.launcher-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 205px), 1fr)); gap: 12px; }
+.launcher-list, .missing-client, .quick-row + .quick-row { border-top: 1px solid var(--hk-line); }
+.launcher-list, .missing-client { margin: 0; padding: 12px 0; }
+.launcher-button, .lookup-row {
+  cursor: pointer; font: inherit; color: inherit; text-align: left;
+  border: 0; min-width: 0; transition: background-color 120ms ease-out;
+}
+.launcher-button { padding: 8px 12px; border-radius: 12px; background: var(--hk-canvas); }
+.launcher-button img { width: 26px; height: 26px; object-fit: contain; flex: none; }
+.launcher-name { flex: 1; min-width: 0; }
+.launcher-name strong { font-size: 14px; }
+.launcher-path { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--hk-secondary); }
+.launcher-button::after, .lookup-row::after {
+  content: ''; display: block; width: 7px; height: 7px; flex: none; margin-left: auto;
+  border: solid var(--hk-secondary); border-width: 1.6px 1.6px 0 0; transform: rotate(45deg);
+}
+.launcher-button::after { border-color: var(--hk-action); }
 .launcher-button:disabled { opacity: .65; cursor: wait; }
-.launcher-button img { width: 23px; height: 23px; object-fit: contain; flex: none; }
-.launcher-name { min-width: 0; font-size: 13px; }
-.launcher-path { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; opacity: .76; }
-.overview-columns { display: grid; grid-template-columns: 1.25fr 1fr; gap: 16px; margin: 16px 0; }
-.settings-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; }
-.settings-row + .settings-row { border-top: 1px solid var(--overview-border); }
-.resg-panel { border-top: 1px solid var(--overview-border); padding-top: 12px; }
-.resg-actions, footer { display: flex; gap: 8px; align-items: center; }
-.resg-actions { margin-top: 16px; flex-wrap: wrap; }
-footer { justify-content: space-between; flex-wrap: wrap; margin: 16px 0 0; }
-@media (max-width: 720px) { .overview-columns { grid-template-columns: 1fr; } }
+.overview-columns { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 18px; margin: 22px 0 18px; }
+.overview-columns section { display: flex; flex-direction: column; }
+.overview-columns .overview-panel { flex: 1; }
+.quick-row { justify-content: space-between; padding: 15px 0; }
+.resg-panel { display: flex; flex-direction: column; padding-block: 16px; }
+.resg-actions { margin-top: auto; padding-top: 14px; flex-wrap: wrap; }
+.lookup-row { width: 100%; min-height: 52px; color: var(--hk-action); font-weight: 600; }
+.launcher-button:hover:enabled, .lookup-row:hover { background: color-mix(in srgb, var(--hk-surface) 90%, var(--hk-action)); }
+.launcher-button:active:enabled, .lookup-row:active { background: color-mix(in srgb, var(--hk-surface) 82%, var(--hk-action)); }
+footer { justify-content: space-between; flex-wrap: wrap; margin: 18px 6px 0; color: var(--hk-secondary); }
+@media (max-width: 800px) { .overview-columns { grid-template-columns: 1fr; } }
+@media (prefers-reduced-motion: reduce) { .launcher-button, .lookup-row { transition: none; } }
 </style>

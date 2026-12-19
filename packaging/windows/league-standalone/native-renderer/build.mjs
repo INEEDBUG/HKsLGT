@@ -222,6 +222,70 @@ onMounted(() => {`
   ]
 ]
 
+function nativeAutoGameflow(source, file) {
+  const code = source.replaceAll('\r\n', '\n')
+  const legacyOptions = code.match(/          <SettingsRow\n            :label="t\('automation\.gameflow\.autoMatchmakingRematchStrategy\.label'\)"[\s\S]*?(?=      <\/div>\n    <\/NScrollbar>\n  <\/div>\n<\/template>)/)
+  const script = code.match(/<script setup lang="ts">[\s\S]*?<\/script>/)
+  if (!legacyOptions?.[0].includes('shard.setAutoSendARAMTeamSideEnabled') ||
+      !script?.[0].includes('const handleChangeInvitationStrategy =')) {
+    throw new Error(`Unexpected native gameflow options in ${file}`)
+  }
+  const template = replaceOnce(code, legacyOptions[0], `        </SettingsSection>
+        <p class="text-sm leading-6 text-black/60 dark:text-white/60">
+          {{ english
+            ? 'Automatic rematching, reconnecting, passing party leadership, handling invitations and ARAM team-side announcements are unavailable in this version.'
+            : '本版本暂未支持自动重新匹配、自动重连、自动移交队长、自动处理邀请及大乱斗阵营提示。' }}
+        </p>
+`, file)
+  return replaceOnce(template, script[0], `<script setup lang="ts">
+import SettingsRow from '@renderer-shared/components/SettingsRow.vue'
+import SettingsSection from '@renderer-shared/components/SettingsSection.vue'
+import { useInstance } from '@renderer-shared/shards'
+import { useAppCommonStore } from '@renderer-shared/shards/app-common/store'
+import { AutoGameflowRenderer } from '@renderer-shared/shards/auto-gameflow'
+import { useAutoGameflowStore } from '@renderer-shared/shards/auto-gameflow/store'
+import { TranslationComponent, useTranslation } from 'i18next-vue'
+import { NCheckbox, NInputNumber, NScrollbar, NSwitch } from 'naive-ui'
+import { computed } from 'vue'
+
+const store = useAutoGameflowStore()
+const shard = useInstance(AutoGameflowRenderer)
+const { t } = useTranslation()
+const app = useAppCommonStore()
+const english = computed(() => !app.settings.locale.startsWith('zh'))
+</script>`, file)
+}
+
+function nativeAutoMisc(source, file) {
+  if (!source.includes('am.setAutoReplyText(tempText.value)') ||
+      !source.includes('ag.setFriendsToBeInvited(newList)')) {
+    throw new Error(`Unexpected native miscellaneous automation options in ${file}`)
+  }
+  return `<template>
+  <div class="h-full w-full">
+    <NScrollbar class="relative h-full max-w-full">
+      <div class="mx-auto max-w-200 p-6">
+        <p class="text-sm leading-6 text-black/60 dark:text-white/60">
+          {{ english
+            ? 'Automatic private chat replies and scheduled friend invitations are unavailable in this version.'
+            : '本版本暂未支持私聊自动回复及预约邀请好友。' }}
+        </p>
+      </div>
+    </NScrollbar>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { useAppCommonStore } from '@renderer-shared/shards/app-common/store'
+import { NScrollbar } from 'naive-ui'
+import { computed } from 'vue'
+
+const app = useAppCommonStore()
+const english = computed(() => !app.settings.locale.startsWith('zh'))
+</script>
+`
+}
+
 function nativeRendererPlugin(sourceRoot) {
   const stagedSourcePrefix = sourceRoot.replaceAll('\\', '/') + '/'
   const ipcDirectory = join(sourceRoot, 'src/renderer-shared/shards/ipc').replaceAll('\\', '/')
@@ -229,19 +293,8 @@ function nativeRendererPlugin(sourceRoot) {
     Object.entries(IPC_TRANSFORMS).map(([file, patches]) => [`${ipcDirectory}/${file}`, patches])
   )
   const autoGameflow = `${stagedSourcePrefix}src/renderer/src-main-window/views/automation/AutoGameflow.vue`
+  const autoMisc = `${stagedSourcePrefix}src/renderer/src-main-window/views/automation/AutoMisc.vue`
   registerChampionPicker(transforms, `${stagedSourcePrefix}src/renderer/src-main-window`)
-  transforms.set(autoGameflow, [
-    ["import aramTeamSideMessageImage from '@renderer-shared/assets/automation/aram-team-side-message.webp'\n", ''],
-    [
-      `                  <img
-                    :src="aramTeamSideMessageImage"
-                    :alt="t('automation.gameflow.autoSendARAMTeamSideEnabled.tooltipImageAlt')"
-                    class="mb-2 aspect-[1680/935] w-90 max-w-full rounded border border-black/10 object-cover dark:border-white/10"
-                  />
-`,
-      ''
-    ]
-  ])
   const appCommon = join(sourceRoot, 'src/renderer-shared/shards/app-common').replaceAll('\\', '/')
   // The standalone logo has no upstream easter egg. Loading its preference
   // here would block startup on an IPC setting this app never uses.
@@ -525,12 +578,31 @@ async function saveGameHotkey(shortcut: string | null) {
   ])
   // WebView2 maps Electron caption regions to native child windows. Animating
   // the player tab's loading icon in that region can stall the Win32 message pump.
-  transforms.set(`${stagedSourcePrefix}src/renderer/src-main-window/App.vue`, [
+  const mainWindow = `${stagedSourcePrefix}src/renderer/src-main-window`
+  transforms.set(`${mainWindow}/components/sidebar/SidebarMenu.vue`, [
+    [':data-key="item.key"', `:data-key="item.key"
+          role="button"
+          :aria-label="item.name"
+          :aria-current="currentActiveItem === item.key ? 'page' : undefined"
+          :aria-disabled="item.isDisabled"
+          :tabindex="item.isDisabled ? -1 : 0"
+          @keydown.enter.prevent="!$event.repeat && !item.isDisabled && handleMenuChange(item.key)"
+          @keydown.space.prevent="!$event.repeat && !item.isDisabled && handleMenuChange(item.key)"`]
+  ])
+  transforms.set(`${mainWindow}/components/sidebar/SidebarFixed.vue`, [
+    ['class="menu-item" @click="() => openSettingsModal()"', `class="menu-item" role="button" tabindex="0"
+          :aria-label="t('navigation.sidebar.status.settings')"
+          @click="() => openSettingsModal()"
+          @keydown.enter.prevent="!$event.repeat && openSettingsModal()"
+          @keydown.space.prevent="!$event.repeat && openSettingsModal()"`]
+  ])
+  transforms.set(`${mainWindow}/App.vue`, [
     ['<style scoped>', `<style>
 * {
   -webkit-app-region: initial !important;
   app-region: initial !important;
 }
+${readFileSync(new URL('./desktop-ui.css', import.meta.url), 'utf8')}
 </style>
 
 <style scoped>`]
@@ -584,6 +656,8 @@ const startNativeDrag = ${dragHandler}`
         }
         return { code: readFileSync(OPGG_COMPANION, 'utf8'), map: null }
       }
+      if (normalized === autoGameflow) return { code: nativeAutoGameflow(source, id), map: null }
+      if (normalized === autoMisc) return { code: nativeAutoMisc(source, id), map: null }
       const patches = transforms.get(normalized)
       let code = normalized.startsWith(`${stagedSourcePrefix}src/`) ? useMitIconImports(source) : source
       code = patchNativeMini(code, normalized, rendererRoot, replaceOnce)
@@ -700,6 +774,7 @@ async function buildRenderer(args) {
   console.log(`Native League renderer built at ${outDir}`)
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Direct invocation may reach the entry file through a Windows junction.
+if (import.meta.main) {
   await buildRenderer(process.argv.slice(2))
 }
