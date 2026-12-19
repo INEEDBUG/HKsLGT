@@ -23,7 +23,8 @@ $revision = (git -C $root rev-parse HEAD).Trim()
 if ($env:GITHUB_SHA -and $revision -cne $env:GITHUB_SHA) { throw 'Unexpected workflow checkout.' }
 
 $known = [ordered]@{
-  # Exact native inventories from the delivered beta.21 through beta.30 installers.
+  # Exact native inventories from the delivered beta.21 through beta.31 installers.
+  'trusted-1.0.0-beta.31.json' = '7be958abf4b942b410a389d883c9af367630a6eed20a8a8e95147e2cf94e2222'
   'trusted-1.0.0-beta.30.json' = '32552cc4e432ad9dc8983d2df9d1e2862fe7aee42cf92e31331bf82bb89f7181'
   'trusted-1.0.0-beta.29.json' = 'cfb45e58556743d2a904b60ae0fcf9e687cc2daf4d4d20cf60a768c9249b17e9'
   'trusted-1.0.0-beta.28.json' = '051c88e2abaa5fe6e15ed00d72fced1bb679014e43b5259bfcb959268069278c'
@@ -142,6 +143,8 @@ try {
       }
     }
     foreach ($case in @(
+      'lobby_and_chat_automations_use_verified_routes_and_claim_writes_once',
+      'rematch_and_reconnect_wait_for_their_deadlines_and_send_once',
       'ready_check_event_wakes_monitor_and_accepts_once_with_slow_lcu_reads',
       'second_ready_check_after_accept_is_accepted_again_without_intermediate_champ_select',
       'an_answered_ready_check_can_be_reused_after_a_teammate_times_out',
