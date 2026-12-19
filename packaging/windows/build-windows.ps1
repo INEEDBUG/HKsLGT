@@ -23,7 +23,8 @@ $revision = (git -C $root rev-parse HEAD).Trim()
 if ($env:GITHUB_SHA -and $revision -cne $env:GITHUB_SHA) { throw 'Unexpected workflow checkout.' }
 
 $known = [ordered]@{
-  # Exact native inventories from the delivered beta.21 through beta.29 installers.
+  # Exact native inventories from the delivered beta.21 through beta.30 installers.
+  'trusted-1.0.0-beta.30.json' = '32552cc4e432ad9dc8983d2df9d1e2862fe7aee42cf92e31331bf82bb89f7181'
   'trusted-1.0.0-beta.29.json' = 'cfb45e58556743d2a904b60ae0fcf9e687cc2daf4d4d20cf60a768c9249b17e9'
   'trusted-1.0.0-beta.28.json' = '051c88e2abaa5fe6e15ed00d72fced1bb679014e43b5259bfcb959268069278c'
   'trusted-1.0.0-beta.27.json' = '7d2b2e891b62fe7046ecfba12872d25f76358e5b18d3924cc1fc23dd4520bbe8'
@@ -112,27 +113,26 @@ try {
     $companionTest = 'desktop::companion_window_smoke::champ_select_opens_real_windows'
     cargo test @desktopCargoArgs $companionTest -- --ignored --exact --nocapture
     # The full match flow reuses the room window. Exercise its first creation during a history read as well.
-    $previousHistoryOnly = $env:HKSLGT_HISTORY_ONLY
-    try {
-      $env:HKSLGT_HISTORY_ONLY = '1'
-      cargo test @desktopCargoArgs $companionTest -- --ignored --exact --nocapture
-    } finally {
-      $env:HKSLGT_HISTORY_ONLY = $previousHistoryOnly
-    }
     $scenarios = [ordered]@{
+      HKSLGT_HISTORY_ONLY = '1'
       HKSLGT_HISTORY_CDN_ONLY = '1'
       HKSLGT_CONSECUTIVE_KIWI_ONLY = '1'
       HKSLGT_PARTIAL_KIWI_ONLY = '1'
       HKSLGT_CHAMPION_PICKER_ONLY = '1'
       HKSLGT_POST_GAME_ONLY = '1'
       HKSLGT_SELECTION_EVENT_ONLY = '1'
-      HKSLGT_SELECTION_START_ORDER = 'fresh-toolbox-next-draft'
+      HKSLGT_SELECTION_START_ORDER = @(
+        'toolbox-first', 'lobby-first', 'lcu-draft', 'http-404',
+        'fresh-toolbox-next-draft', 'fresh-toolbox-next-draft-opening'
+      )
     }
     foreach ($scenario in $scenarios.Keys) {
       $previousScenario = [Environment]::GetEnvironmentVariable($scenario)
       try {
-        [Environment]::SetEnvironmentVariable($scenario, $scenarios[$scenario])
-        cargo test @desktopCargoArgs $companionTest -- --ignored --exact --nocapture
+        foreach ($value in $scenarios[$scenario]) {
+          [Environment]::SetEnvironmentVariable($scenario, $value)
+          cargo test @desktopCargoArgs $companionTest -- --ignored --exact --nocapture
+        }
       } finally {
         if ($null -eq $previousScenario) {
           Remove-Item -LiteralPath "Env:$scenario"
@@ -151,6 +151,7 @@ try {
       'polling_baseline_accept_waits_for_next_two_second_monitor_tick',
       'monitor_falls_back_to_normal_polling_after_event_socket_closes',
       'ready_check_event_does_not_accept_non_aram_queue',
+      'ready_check_rejects_conflicting_flow_and_lobby_queue_numbers',
       'post_game_ballot_event_wakes_fast_and_return_observes_upstream_deadline',
       'post_game_ballot_event_is_not_lost_during_slow_optional_sequence_read',
       'post_game_incomplete_successful_revalidation_requires_a_verified_ballot'
