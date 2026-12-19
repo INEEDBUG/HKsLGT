@@ -2,6 +2,7 @@ import { observable, reaction, runInAction } from 'mobx'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { WindowManagerMainContext } from '../context'
+import { resgDisplayScript } from './resg-display'
 import { ResgWindowController } from './resg-window-controller'
 
 const fake = vi.hoisted(() => ({
@@ -222,14 +223,17 @@ describe('RESG window behavior', () => {
     await invoke('setDisplayMode', 'all')
     await invoke('setDisplayMode', 'compact')
     await vi.advanceTimersByTimeAsync(400)
-    const frame = fake.views[0].webContents.mainFrame
-    const displayScripts = frame.executeJavaScript.mock.calls
-      .map((call: string[]) => call[0])
-      .filter((script: string) => script.includes('mgs-resg-compact-style'))
-    expect(displayScripts.at(-1)).toContain('const mode = "compact"')
+    const latestDisplay = () =>
+      fake.views.at(-1).webContents.mainFrame.executeJavaScript.mock.calls
+        .map((call: string[]) => call[0])
+        .filter((script: string) => script.includes('mgs-resg-compact-style'))
+        .at(-1)
+    const compact = resgDisplayScript('compact', 63, false, true)
+    expect(latestDisplay()).toBe(compact)
     await invoke('close')
     await invoke('show')
     await vi.advanceTimersByTimeAsync(400)
+    expect(latestDisplay()).toBe(compact)
     expect(controller.getSnapshot()).toMatchObject({ status: 'ready', displayMode: 'compact' })
   })
   it('independently persists opt-in and hides data until the hero is verified', async () => {
