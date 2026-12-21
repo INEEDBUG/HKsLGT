@@ -13,7 +13,7 @@
   · <a href="https://github.com/INEEDBUG/HKsLGT/issues">报告问题</a>
 </p>
 
-<p align="center"><code>Windows x64</code> · <code>Rust + WebView2</code> · <a href="LICENSE">MIT</a></p>
+<p align="center"><code>Windows x64</code> · <code>Rust + WebView2</code> · <a href="LICENSE">MITNC-1.0</a></p>
 
 ## 大乱斗里用得到的功能
 
@@ -62,4 +62,6 @@ Get-FileHash -Algorithm SHA256 -Path '.\MaxGameStudioLeague_*_x64-setup.exe'
 
 ## 许可
 
-[MIT](LICENSE) 适用于 HKsLGT 的自有代码。LeagueAkari、安装组件和图标等第三方材料保留各自许可，随安装包附带声明。本项目由社区独立维护，英雄联盟和相关商标归各自权利人所有。
+HKsLGT 的自有代码、文档及构建和安装脚本采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE)。源码公开，许可排除了 Anthropic 及条款列明的关联方。独立开发者为自身项目选择开发工具的规定见第 2(c) 条。此前已按 MIT 提供的版本沿用随附许可。
+
+LeagueAkari、安装组件、图标、字体等第三方材料保留各自的版权和许可。安装目录中的 `LeagueAkari-MIT.txt` 汇总了本项目许可和第三方声明。本项目由社区独立维护，英雄联盟和相关商标归各自权利人所有。

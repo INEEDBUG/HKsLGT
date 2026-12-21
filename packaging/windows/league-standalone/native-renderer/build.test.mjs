@@ -117,12 +117,16 @@ test('the native renderer substitutes local vector artwork for bundled brand and
   }
 })
 
-test('native code keeps icon bindings while replacing the Font Awesome package', () => {
+test('About preserves icon bindings and shows the license distributed with HKsLGT', () => {
   const plugin = createNativeRendererConfig({}, stagedSource, outDir).plugins[0]
   const about = join(stagedSource, 'src/renderer/src-main-window/components/settings-modal/AboutPane.vue')
-  const original = "import { Github as GithubIcon, Star as StarIcon } from '@vicons/fa'\n"
+  const original = "import { Github as GithubIcon, Star as StarIcon } from '@vicons/fa'\n" +
+    `<NStatistic :label="t('settings.about.stats.license')" value="MIT" />`
   const result = plugin.transform(original, about)?.code ?? original
-  assert.equal(result, "import { CodeSlashOutline as GithubIcon, StarOutline as StarIcon } from '@vicons/ionicons5'\n")
+  const license = readFileSync(new URL('../../../../LICENSE', import.meta.url), 'utf8')
+  assert.match(license, /^SPDX-License-Identifier: LicenseRef-MITNC-1\.0$/m)
+  assert.equal(result, "import { CodeSlashOutline as GithubIcon, StarOutline as StarIcon } from '@vicons/ionicons5'\n" +
+    `<NStatistic :label="t('settings.about.stats.license')" value="MITNC-1.0" />`)
 })
 
 test('selects the three bundled windows and allows local Tauri IPC and game art in their CSP', () => {

@@ -528,7 +528,7 @@ try {
   # The embedded runtime is supervised by MaxGameStudio. It must not display
   # the upstream first-run declaration, fetch upstream notices, report
   # version-usage statistics, or link product controls to the upstream repo.
-  # Required MIT attribution remains in THIRD_PARTY_NOTICES instead.
+  # Upstream MIT attribution remains in the installed LeagueAkari-MIT.txt.
   $notificationsIndex = Join-Path $source "src\renderer\src-main-window\shards\simple-notifications\index.ts"
   Replace-TextExactlyOnce $notificationsIndex "import { registerDeclarationModal } from './declaration-modal'" ""
   Replace-TextExactlyOnce $notificationsIndex "    registerDeclarationModal(this.context)" ""

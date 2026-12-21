@@ -83,11 +83,14 @@ try {
     [IO.File]::Copy($item.FullName, $target)
     $hashes[$item.Name] = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
   }
+  # Keep the installed filename used by the upgrade and uninstall inventories.
   $notice = Join-Path $payload 'LeagueAkari-MIT.txt'
   $license = & git -C $source show HEAD:LICENSE
   if ($LASTEXITCODE -ne 0 -or !$license) { throw 'Cannot read the pinned League Akari MIT license.' }
   $nativeNotices = @(
-    [IO.File]::ReadAllText((Join-Path $PSScriptRoot '../../LICENSE-LEAGUE-MIT.txt'))
+    'HKsLGT - first-party code, documentation and build scripts'
+    [IO.File]::ReadAllText((Join-Path $PSScriptRoot '../../LICENSE'))
+    'Third-party notices (each component retains its own license)'
     $license -join [Environment]::NewLine
     [IO.File]::ReadAllText((Join-Path $standalone 'native-renderer/artwork/LUCIDE-LICENSE.txt'))
     [IO.File]::ReadAllText((Join-Path $standalone 'native-renderer/artwork/IONICONS-LICENSE.txt'))

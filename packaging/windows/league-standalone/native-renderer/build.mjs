@@ -228,6 +228,30 @@ function nativeRendererPlugin(sourceRoot) {
   const transforms = new Map(
     Object.entries(IPC_TRANSFORMS).map(([file, patches]) => [`${ipcDirectory}/${file}`, patches])
   )
+  // Apply the standalone license only to the staged product. Keep the upstream credit distinct.
+  transforms.set(`${stagedSourcePrefix}src/renderer/src-main-window/components/settings-modal/AboutPane.vue`, [
+    ['value="MIT"', 'value="MITNC-1.0"']
+  ])
+  const i18n = `${stagedSourcePrefix}src/shared/i18n`
+  transforms.set(`${i18n}/zh-CN/renderer/settings.yaml`, [
+    [' 是开源软件，专注于提供一些额外的功能，以辅助英雄联盟的游戏体验，其几乎所有实现都依赖',
+      ' 是英雄联盟大乱斗工具箱，主要功能依赖 '],
+    ['      license: License', '      license: 许可协议'],
+    ['© 2026 Hanxven. 本软件为开源软件，遵循 MIT 许可证。',
+      'HKsLGT 自有代码采用 MITNC-1.0。LeagueAkari © 2026 Hanxven，采用 MIT 许可。']
+  ])
+  transforms.set(`${i18n}/en/renderer/settings.yaml`, [
+    [' is an open-source software that focuses on providing some additional features to assist the game experience of League of Legends, almost all of its implementations rely on',
+      ' is an ARAM toolbox for League of Legends. It communicates with the game client through'],
+    ['© 2026 Hanxven. This software is open-source and follows the MIT license.',
+      'HKsLGT uses MITNC-1.0 for its own code. LeagueAkari © 2026 Hanxven is licensed under MIT.']
+  ])
+  transforms.set(`${i18n}/zh-CN/renderer/shell.yaml`, [
+    ['为完全开源、免费之软件', '免费提供，自有代码采用 MITNC-1.0']
+  ])
+  transforms.set(`${i18n}/en/renderer/shell.yaml`, [
+    ['**$t(common:appName)i** is entirely open-source and free; all features', '**$t(common:appName)** is available free of charge under MITNC-1.0. All features']
+  ])
   const autoGameflow = `${stagedSourcePrefix}src/renderer/src-main-window/views/automation/AutoGameflow.vue`
   const autoMisc = `${stagedSourcePrefix}src/renderer/src-main-window/views/automation/AutoMisc.vue`
   // Restore the upstream controls and use only the native, room-scoped friend state.
