@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       version:
-        description: Beta version to verify
+        description: League version to verify
         required: true
         type: string
       install_scope:
@@ -58,7 +58,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($env:SOURCE_RUN -cnotmatch '^[1-9][0-9]*$' -or $env:LEAGUE_VERSION -cnotmatch '^\d+\.\d+\.\d+-beta\.\d+$') { throw 'Expected a numeric build run and a Beta version.' }
+          if ($env:SOURCE_RUN -cnotmatch '^[1-9][0-9]*$' -or $env:LEAGUE_VERSION -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-beta\.(0|[1-9][0-9]*))?\z') { throw 'Expected a numeric build run and a League version.' }
           $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
           $endpoint = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/runs/$env:SOURCE_RUN"
           $build = Invoke-RestMethod -Uri $endpoint -Headers $headers

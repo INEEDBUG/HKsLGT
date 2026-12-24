@@ -3,9 +3,12 @@ use super::{
     bootstrap, check_renderer, mini_client_fixture::MiniClient, set_preference, ClientRuntime,
     DesktopProfile, AUX_WINDOW,
 };
-use crate::{client_discovery::LocalClient, client_runtime::reconcile_companions};
+use crate::{
+    client_discovery::LocalClient, client_runtime::reconcile_companions, lcu::REQUEST_TIMEOUT,
+};
 use serde_json::{json, Value};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -220,6 +223,8 @@ struct HistoryRequests {
     in_flight: usize,
     peak: usize,
     hold_details: bool,
+    first_page_held_since: Option<Instant>,
+    first_detail_held_since: Option<Instant>,
     timed_out: bool,
 }
 
@@ -261,9 +266,17 @@ impl HistoryFixture {
         self.active.store(true, Ordering::Release);
     }
 
-    fn release_page(&self) {
-        self.requests.lock().unwrap().hold = false;
+    fn release_page(&self) -> Option<Duration> {
+        let held = {
+            let mut requests = self.requests.lock().unwrap();
+            requests.hold = false;
+            requests
+                .first_page_held_since
+                .take()
+                .map(|entered| entered.elapsed())
+        };
         self.release.notify_all();
+        held
     }
 
     fn end(&self) {
@@ -272,7 +285,7 @@ impl HistoryFixture {
         state.hold_details = false;
         state.recover_catalogs = true;
         drop(state);
-        self.release_page();
+        let _ = self.release_page();
     }
 
     fn release_catalogs(&self) {
@@ -407,6 +420,11 @@ impl HistoryFixture {
             }
             requests.in_flight += 1;
             requests.peak = requests.peak.max(requests.in_flight);
+            if requests.hold_details {
+                requests
+                    .first_detail_held_since
+                    .get_or_insert_with(Instant::now);
+            }
             let (mut state, elapsed) = self
                 .release
                 .wait_timeout_while(requests, Duration::from_secs(7), |r| r.hold_details)
@@ -472,6 +490,9 @@ impl HistoryFixture {
                         "gameIndexBegin":0,"gameIndexEnd":1,"gameCount":2,"games":games
                     }})));
                 }
+                if requests.hold {
+                    requests.first_page_held_since.get_or_insert_with(Instant::now);
+                }
                 let (mut state, elapsed) = self
                     .release
                     .wait_timeout_while(requests, Duration::from_secs(7), |r| r.hold)
@@ -502,6 +523,14 @@ impl HistoryFixture {
             _ => None,
         }
     }
+}
+
+fn check_fixture_hold(request: &str, held: Duration) {
+    println!("HKSLGT_HISTORY_FIXTURE_HOLD: request={request} held={held:?} from fixture receipt, clientTimeout={REQUEST_TIMEOUT:?}");
+    assert!(
+        held < REQUEST_TIMEOUT,
+        "HKSLGT_HISTORY_FIXTURE_EXCEEDED_CLIENT_TIMEOUT: test held {request} for {held:?} against the {REQUEST_TIMEOUT:?} LCU timeout"
+    );
 }
 
 fn child_window_count(parent: *mut std::ffi::c_void) -> usize {
@@ -600,13 +629,17 @@ fn watchdog(
 
 // Register the WebView evaluation off the test's async coordinator. If Windows stops
 // dispatching, eval_with_callback itself can block before registering its callback.
-async fn page_bool(window: &WebviewWindow, script: &'static str, label: &'static str) -> bool {
+async fn page_bool(
+    window: &WebviewWindow,
+    script: impl Into<Cow<'static, str>>,
+    label: &'static str,
+) -> bool {
     page_bool_within(window, script, label, BUDGET).await
 }
 
 async fn page_bool_within(
     window: &WebviewWindow,
-    script: &'static str,
+    script: impl Into<Cow<'static, str>>,
     label: &'static str,
     budget: Duration,
 ) -> bool {
@@ -617,13 +650,14 @@ async fn page_bool_within(
 
 async fn page_result<T: serde::de::DeserializeOwned>(
     window: &WebviewWindow,
-    script: &'static str,
+    script: impl Into<Cow<'static, str>>,
 ) -> T {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let window = window.clone();
+    let script = script.into();
     thread::spawn(move || {
         let tx = Mutex::new(Some(tx));
-        let _ = window.eval_with_callback(script, move |raw| {
+        let _ = window.eval_with_callback(script.as_ref(), move |raw| {
             if let Some(tx) = tx.lock().unwrap().take() {
                 let _ = tx.send(String::from(raw));
             }
@@ -637,7 +671,7 @@ const COLLAPSED: &str =
     "document.querySelector('.app-sidebar')?.classList.contains('collapsed') === true";
 const PRESS_SIDEBAR: &str = "(() => { const el = document.querySelector('.app-sidebar__expand-line'); if (!el) return false; el.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0})); return true })()";
 
-const ARM_ROOM_CLICK: &str = r#"(() => {
+const ARM_ROOM_CLICK: &str = r#"(budget, marker) => {
     const sidebar = document.querySelector('.app-sidebar');
     const control = sidebar?.querySelector('.app-sidebar__expand-line');
     if (!control || !location.hash.includes('player-tabs') || window.__hkslgtRoomClick) return false;
@@ -647,20 +681,26 @@ const ARM_ROOM_CLICK: &str = r#"(() => {
         before, armed, due: armed + 100, armedWall: Date.now(),
         fired: null, firedWall: null, changed: null, changedWall: null, after: null, error: null
     };
+    const report = () => {
+        clearTimeout(deadline);
+        observer.disconnect();
+        document.title = marker + JSON.stringify({...pulse, sampled: performance.now()});
+    };
+    const deadline = setTimeout(report, 100 + budget);
     const observer = new MutationObserver(() => {
         const collapsed = sidebar.classList.contains('collapsed');
         if (pulse.fired !== null && collapsed !== before) {
             pulse.changed = performance.now();
             pulse.changedWall = Date.now();
             pulse.after = collapsed;
-            observer.disconnect();
+            report();
         }
     });
     observer.observe(sidebar, {attributes: true, attributeFilter: ['class']});
     setTimeout(() => {
         if (!control.isConnected || !location.hash.includes('player-tabs') || sidebar.classList.contains('collapsed') !== before) {
             pulse.error = 'the real history sidebar changed before its scheduled input';
-            observer.disconnect();
+            report();
             return;
         }
         pulse.fired = performance.now();
@@ -668,7 +708,7 @@ const ARM_ROOM_CLICK: &str = r#"(() => {
         control.dispatchEvent(new MouseEvent('mousedown', {bubbles:true, button:0}));
     }, 100);
     return true;
-})()"#;
+}"#;
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -694,33 +734,30 @@ fn wall_millis() -> u64 {
 }
 
 async fn measured_room_click(
-    main: &WebviewWindow,
+    report: tokio::sync::oneshot::Receiver<String>,
     before: bool,
     open_wall: u64,
     cold: bool,
 ) -> u64 {
     let read_started = Instant::now();
-    let pulse = tokio::time::timeout(Duration::from_secs(8), async {
-        loop {
-            let pulse: RoomClick = page_result(main, "({...window.__hkslgtRoomClick, sampled:performance.now()})").await;
-            if let Some(error) = &pulse.error {
-                panic!("HKSLGT_HISTORY_ROOM_INPUT: {error}");
-            }
-            if pulse.changed.is_some() {
-                break pulse;
-            }
-            assert!(pulse.sampled - pulse.due <= BUDGET.as_secs_f64() * 1000.0,
-                "HKSLGT_HISTORY_ROOM_INPUT_HUNG: browser readback succeeded; timer or Vue change still pending after {:.2}ms (fired={:?})",
-                pulse.sampled - pulse.due, pulse.fired);
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    }).await.expect("HKSLGT_HISTORY_ROOM_INPUT_COLLECTION: callback did not return a finished browser measurement within 8s");
+    let report = tokio::time::timeout(Duration::from_secs(8), report)
+        .await
+        .expect("HKSLGT_HISTORY_ROOM_INPUT_COLLECTION: fixture main WebView2 did not publish a browser measurement within 8s")
+        .expect("fixture main WebView2 closed before publishing the room input measurement");
+    let pulse: RoomClick =
+        serde_json::from_str(&report).expect("fixture main WebView2 returned the room input JSON");
+    if let Some(error) = &pulse.error {
+        panic!("HKSLGT_HISTORY_ROOM_INPUT: {error}");
+    }
+    let changed = pulse.changed.unwrap_or_else(|| {
+        panic!("HKSLGT_HISTORY_ROOM_INPUT_HUNG: browser reported the timer or Vue change still pending after {:.2}ms (fired={:?})",
+            pulse.sampled - pulse.due, pulse.fired);
+    });
     let fired = pulse
         .fired
         .expect("browser timer dispatched the real input");
     // WebView2 serializes the integer returned by Date.now() as a JSON double.
     let fired_wall = pulse.fired_wall.unwrap() as u64;
-    let changed = pulse.changed.unwrap();
     assert_eq!(
         pulse.before, before,
         "sidebar changed while arming the timer"
@@ -1354,6 +1391,12 @@ pub(super) async fn check(app: &AppHandle) {
     server.history.begin();
     let client =
         Arc::new(LocalClient::fixture_at(server.port).expect("owned HN1 fixture listener"));
+    let marker = format!("HKSLGT_HISTORY_ROOM_CLICK_{}:", wall_millis());
+    let arm_room_click = format!("({ARM_ROOM_CLICK})({}, {marker:?})", BUDGET.as_millis());
+    let (room_report_sender, room_report) = tokio::sync::oneshot::channel();
+    let room_report_sender = Mutex::new(Some(room_report_sender));
+    // Publish once from the fixture renderer. ExecuteScript polling can wait seconds to
+    // collect a result that the sidebar and Vue produced promptly during cold room creation.
     let main = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("main-window.html".into()))
         .data_directory(
             profile
@@ -1363,6 +1406,16 @@ pub(super) async fn check(app: &AppHandle) {
         .inner_size(1000.0, 760.0)
         .decorations(false)
         .on_navigation(super::super::bundled_navigation)
+        .on_document_title_changed(move |window, title| {
+            if window.label() != "main" {
+                return;
+            }
+            if let Some(report) = title.strip_prefix(&marker) {
+                if let Some(sender) = room_report_sender.lock().unwrap().take() {
+                    let _ = sender.send(report.to_owned());
+                }
+            }
+        })
         .build()
         .expect("create bundled main window for history acceptance");
     check_renderer(
@@ -1427,7 +1480,11 @@ pub(super) async fn check(app: &AppHandle) {
         "real history route must still be loading"
     );
     input_round_trip(&main, "held first HN1 page with aux disabled").await;
-    server.history.release_page();
+    let first_page_hold = server
+        .history
+        .release_page()
+        .expect("the fixture held the first page");
+    check_fixture_hold("first HN1 page", first_page_hold);
     tokio::time::timeout(Duration::from_secs(6), async {
         while server.history.requests.lock().unwrap().details == 0 {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1460,7 +1517,7 @@ pub(super) async fn check(app: &AppHandle) {
             assert!(
                 page_bool(
                     &main,
-                    ARM_ROOM_CLICK,
+                    arm_room_click,
                     "arm stock history sidebar before room open"
                 )
                 .await,
@@ -1490,10 +1547,19 @@ pub(super) async fn check(app: &AppHandle) {
     let history = Arc::clone(&server.history);
     let release = tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_millis(200)).await;
-        history.requests.lock().unwrap().hold_details = false;
+        let held = {
+            let mut requests = history.requests.lock().unwrap();
+            requests.hold_details = false;
+            requests
+                .first_detail_held_since
+                .take()
+                .expect("the fixture held game details")
+                .elapsed()
+        };
         history.release.notify_all();
+        check_fixture_hold("first HN1 game detail or timeline", held);
     });
-    let fired_wall = measured_room_click(&main, before_open, open_wall, cold).await;
+    let fired_wall = measured_room_click(room_report, before_open, open_wall, cold).await;
     let following =
         click_sidebar(&main, before_open, BUDGET, "next input during room opening").await;
     println!("HKSLGT_HISTORY_AUX_INPUT: newWindow={cold}, nextAck={following:?}");

@@ -18,6 +18,22 @@ const FIXTURE_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IGZpeHR1cmUtb25seQpSV1J0WjNNd
 const OTHER_KEY_WITH_SAME_ID: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IGZpeHR1cmUtb25seQpSV1J0WjNNdGRHVnpkQk9ZOWl4dEdrVjhVYnBxUzE4OXZTOXAvS2t5RmlHTnlKbCtRV3ZSZlpQSw==";
 const FIXTURE_SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSdFozTXRkR1Z6ZEZHRG5Qcy9MMWpUdkZMNXVERkM4R2pmL0lMclFuTjRoSTE2MmFpYVQzbXI5bHg2SEQ5Zkx2WEdTUCsrSUhhWVJGZjZDbG1RbUNXaXRYaHdFVTlqNmdVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDowCWZpbGU6TWF4R2FtZVN0dWRpb0xlYWd1ZV8xLjAuMC1iZXRhLjEwX3g2NC1zZXR1cC5leGUKT1hlaDN1UXNIemUzSzV5Tjd3N0crWE00TFRsTkRBemdoa2VXT21JT0lFQ2g3c1YrajBFeUxFdXMyek90ZzVIRWUxUE8xWU9vWC9MSzJ1TkdWT0p5QlE9PQ==";
 
+const STABLE_FIXTURE_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IGZpeHR1cmUtb25seQpSV1J6ZEdGaWJHVXdNWXFJNDkxMENmR1YvVkxiTFR5NlhYTEtad20vSFpRU0cvTjBpQUcwRDI5Yw==";
+const STABLE_FIXTURE_SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IGZpeHR1cmUtb25seQpSVVJ6ZEdGaWJHVXdNVmV0b3phUm5vbXJlcXlacXR6NHduUlo1NDNTQXhBZFZmSFI2VTEzeGtZSFBrN3BrNW8wREtZRzF1MWh5QXhEUGZYQURxTUoxQSsvc3BZT3BBMEFPd2s9CnRydXN0ZWQgY29tbWVudDogdGltZXN0YW1wOjAJZmlsZTpNYXhHYW1lU3R1ZGlvTGVhZ3VlXzEuMC4wX3g2NC1zZXR1cC5leGUKWG9MM0RwZGFpZGJRanoyaGc4RXVPclBsNjI5Q29od3pCQ3lZL2UyZ2dMY3gzck5CRU9YdDJFSS9TYm96bExmWVRvcWhYZkJ6TkoxQmJMTlZUNUlzQVE9PQ==";
+
+fn stable_fixture_manifest() -> Vec<u8> {
+    serde_json::to_vec(&json!({
+        "version": "1.0.0", "product": "maxgamestudio-league", "channel": "stable",
+        "tag": "league-v1.0.0",
+        "url": concat!(
+            "https://github.com/INEEDBUG/HKsLGT/releases/download/league-v1.0.0/",
+            "MaxGameStudioLeague_1.0.0_x64-setup.exe"
+        ),
+        "sha256": INSTALLER_SHA256, "signature": STABLE_FIXTURE_SIGNATURE,
+    }))
+    .unwrap()
+}
+
 fn fixture_manifest() -> Vec<u8> {
     serde_json::to_vec(&json!({
         "version": BETA_OFFER, "product": "maxgamestudio-league", "channel": "beta",
@@ -57,8 +73,13 @@ fn opener_requires_the_currently_verified_version() {
     let scratch = tempfile::tempdir().unwrap();
     let download = |version| runtime().block_on(updater.download(version, scratch.path()));
     assert_eq!(download(BETA_OFFER), Err(CheckError::NoVerifiedUpdate));
-    *updater.verified.try_lock().unwrap() =
-        parse_manifest(&fixture_manifest(), BETA_CURRENT, FIXTURE_KEY).unwrap();
+    *updater.verified.try_lock().unwrap() = parse_manifest(
+        &fixture_manifest(),
+        BETA_CURRENT,
+        LeagueFeedIdentity::BETA,
+        FIXTURE_KEY,
+    )
+    .unwrap();
     for forbidden in [BETA_ASSET, BETA_CURRENT, "1.0.0"] {
         assert_eq!(download(forbidden), Err(CheckError::NoVerifiedUpdate));
     }
@@ -164,16 +185,28 @@ fn save_fixture_response(
 fn retains_stale_unsigned_behavior_and_rejects_signed_beta_on_stable() {
     let mut payload: serde_json::Value = serde_json::from_slice(&fixture_manifest()).unwrap();
     assert!(matches!(
-        parse_manifest(&fixture_manifest(), "1.0.0", FIXTURE_KEY),
+        parse_manifest(
+            &fixture_manifest(),
+            "1.0.0",
+            LeagueFeedIdentity::STABLE,
+            FIXTURE_KEY
+        ),
         Err(CheckError::Manifest(UpdateError::Channel))
     ));
     payload.as_object_mut().unwrap().remove("signature");
     let unsigned = serde_json::to_vec(&payload).unwrap();
-    assert!(parse_manifest(&unsigned, BETA_OFFER, FIXTURE_KEY)
-        .unwrap()
-        .is_none());
+    assert!(
+        parse_manifest(&unsigned, BETA_OFFER, LeagueFeedIdentity::BETA, FIXTURE_KEY)
+            .unwrap()
+            .is_none()
+    );
     assert!(matches!(
-        parse_manifest(&unsigned, BETA_CURRENT, FIXTURE_KEY),
+        parse_manifest(
+            &unsigned,
+            BETA_CURRENT,
+            LeagueFeedIdentity::BETA,
+            FIXTURE_KEY
+        ),
         Err(CheckError::Signature)
     ));
 
@@ -187,7 +220,12 @@ fn retains_stale_unsigned_behavior_and_rejects_signed_beta_on_stable() {
     ));
     payload["signature"] = json!(FIXTURE_SIGNATURE);
     assert!(matches!(
-        parse_manifest(&serde_json::to_vec(&payload).unwrap(), "1.0.0", FIXTURE_KEY),
+        parse_manifest(
+            &serde_json::to_vec(&payload).unwrap(),
+            "1.0.0",
+            LeagueFeedIdentity::STABLE,
+            FIXTURE_KEY
+        ),
         Err(CheckError::Signature)
     ));
 
@@ -197,16 +235,77 @@ fn retains_stale_unsigned_behavior_and_rejects_signed_beta_on_stable() {
     );
     payload["signature"] = json!(STANDARD.encode(forged_comment));
     assert!(matches!(
-        parse_manifest(&serde_json::to_vec(&payload).unwrap(), "1.0.0", FIXTURE_KEY),
+        parse_manifest(
+            &serde_json::to_vec(&payload).unwrap(),
+            "1.0.0",
+            LeagueFeedIdentity::STABLE,
+            FIXTURE_KEY
+        ),
         Err(CheckError::Signature)
     ));
 }
 
 #[test]
-fn saves_verified_bytes_once_and_never_overwrites_an_existing_download() {
-    let offer = parse_manifest(&fixture_manifest(), BETA_CURRENT, FIXTURE_KEY)
+fn beta_selects_the_verified_stable_release_and_handles_an_unavailable_beta_feed() {
+    let stable = || {
+        parse_manifest(
+            &stable_fixture_manifest(),
+            BETA_CURRENT,
+            LeagueFeedIdentity::STABLE,
+            STABLE_FIXTURE_KEY,
+        )
+    };
+    let beta = parse_manifest(
+        &fixture_manifest(),
+        BETA_CURRENT,
+        LeagueFeedIdentity::BETA,
+        FIXTURE_KEY,
+    );
+    let offer = select_beta_update(stable(), beta).unwrap().unwrap();
+    assert_eq!(offer.update.version, "1.0.0");
+    assert_eq!(verify_installer(&offer, INSTALLER), Ok(()));
+    let stable_only = select_beta_update(stable(), Err(CheckError::TimedOut))
         .unwrap()
         .unwrap();
+    assert_eq!(stable_only.update.version, "1.0.0");
+
+    assert!(select_beta_update(Ok(None), Err(CheckError::Status(404)))
+        .unwrap()
+        .is_none());
+    assert!(select_beta_update(Ok(None), Ok(None)).unwrap().is_none());
+    assert!(matches!(
+        select_beta_update(Ok(None), Err(CheckError::Signature)),
+        Err(CheckError::Signature)
+    ));
+}
+
+#[test]
+fn native_beta_rejects_valid_manifests_served_from_the_wrong_feed() {
+    for (manifest, feed, key) in [
+        (
+            stable_fixture_manifest(),
+            LeagueFeedIdentity::BETA,
+            STABLE_FIXTURE_KEY,
+        ),
+        (fixture_manifest(), LeagueFeedIdentity::STABLE, FIXTURE_KEY),
+    ] {
+        assert!(matches!(
+            parse_manifest(&manifest, BETA_CURRENT, feed, key),
+            Err(CheckError::Manifest(UpdateError::Channel))
+        ));
+    }
+}
+
+#[test]
+fn saves_verified_bytes_once_and_never_overwrites_an_existing_download() {
+    let offer = parse_manifest(
+        &fixture_manifest(),
+        BETA_CURRENT,
+        LeagueFeedIdentity::BETA,
+        FIXTURE_KEY,
+    )
+    .unwrap()
+    .unwrap();
     let scratch = tempfile::tempdir().unwrap();
     let target = scratch.path().join(&offer.filename);
     assert_eq!(save_fixture(INSTALLER, &offer, &target), Ok(()));
@@ -235,12 +334,22 @@ fn saves_verified_bytes_once_and_never_overwrites_an_existing_download() {
 fn rejects_wrong_key_tampered_bytes_and_wrong_checksum_without_a_saved_file() {
     let scratch = tempfile::tempdir().unwrap();
     let offer = |key| {
-        parse_manifest(&fixture_manifest(), BETA_CURRENT, key)
-            .unwrap()
-            .unwrap()
+        parse_manifest(
+            &fixture_manifest(),
+            BETA_CURRENT,
+            LeagueFeedIdentity::BETA,
+            key,
+        )
+        .unwrap()
+        .unwrap()
     };
     assert!(matches!(
-        parse_manifest(&fixture_manifest(), BETA_CURRENT, OTHER_KEY_WITH_SAME_ID),
+        parse_manifest(
+            &fixture_manifest(),
+            BETA_CURRENT,
+            LeagueFeedIdentity::BETA,
+            OTHER_KEY_WITH_SAME_ID
+        ),
         Err(CheckError::Signature)
     ));
 
@@ -260,9 +369,14 @@ fn rejects_wrong_key_tampered_bytes_and_wrong_checksum_without_a_saved_file() {
 
 #[test]
 fn rejects_oversized_and_non_success_installer_responses_without_a_file() {
-    let offer = parse_manifest(&fixture_manifest(), BETA_CURRENT, FIXTURE_KEY)
-        .unwrap()
-        .unwrap();
+    let offer = parse_manifest(
+        &fixture_manifest(),
+        BETA_CURRENT,
+        LeagueFeedIdentity::BETA,
+        FIXTURE_KEY,
+    )
+    .unwrap()
+    .unwrap();
     let scratch = tempfile::tempdir().unwrap();
     let target = scratch.path().join(&offer.filename);
     let too_large = format!(
@@ -313,6 +427,7 @@ fn download_redirect_accepts_one_credential_free_https_github_asset_hop() {
 fn signed_release_installer_matches_embedded_league_key() {
     let installer = PathBuf::from(std::env::var_os("MGS_LEAGUE_SIGNED_UPDATE_INSTALLER").unwrap());
     let version = std::env::var("MGS_LEAGUE_SIGNED_UPDATE_VERSION").unwrap();
+    let feed = league_feed_identity(&version).unwrap();
     assert!(installer.is_absolute());
     let filename = format!("MaxGameStudioLeague_{version}_x64-setup.exe");
     assert_eq!(
@@ -333,21 +448,31 @@ fn signed_release_installer_matches_embedded_league_key() {
         sha256.update(&buffer[..count]);
     }
     let payload = serde_json::to_vec(&json!({
-        "version": version, "product": "maxgamestudio-league", "channel": "beta",
+        "version": version, "product": "maxgamestudio-league", "channel": feed.channel,
         "tag": format!("league-v{version}"),
         "url": format!("https://github.com/INEEDBUG/HKsLGT/releases/download/league-v{version}/{filename}"),
         "sha256": hex::encode(sha256.finalize()), "signature": signature.trim(),
     }))
     .unwrap();
-    let offer = parse_manifest(&payload, "0.0.0-beta.0", LEAGUE_PUBLIC_KEY)
+    let offer = parse_manifest(&payload, "0.0.0-beta.0", feed, LEAGUE_PUBLIC_KEY)
         .unwrap()
         .unwrap();
     file.rewind().unwrap();
     assert_eq!(verify_installer(&offer, file), Ok(()));
-    assert!(matches!(
-        parse_manifest(&payload, "0.0.0", LEAGUE_PUBLIC_KEY),
-        Err(CheckError::Manifest(UpdateError::Channel))
-    ));
+    let stable_client = parse_manifest(
+        &payload,
+        "0.0.0",
+        LeagueFeedIdentity::STABLE,
+        LEAGUE_PUBLIC_KEY,
+    );
+    if feed == LeagueFeedIdentity::STABLE {
+        assert!(stable_client.unwrap().is_some());
+    } else {
+        assert!(matches!(
+            stable_client,
+            Err(CheckError::Manifest(UpdateError::Channel))
+        ));
+    }
 }
 
 #[test]
@@ -359,7 +484,7 @@ fn response_bounds_reject_redirects_and_oversized_headers_and_bodies() {
     );
     let valid = receive_fixture([head.as_bytes(), &body].concat()).unwrap();
     assert_eq!(
-        parse_manifest(&valid, BETA_CURRENT, FIXTURE_KEY)
+        parse_manifest(&valid, BETA_CURRENT, LeagueFeedIdentity::BETA, FIXTURE_KEY)
             .unwrap()
             .unwrap()
             .update

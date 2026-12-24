@@ -1,12 +1,14 @@
 name: Verify HKsLGT on Windows
 
 on:
+  push:
+    branches: [codex/hkslgt-stable-100-check]
   workflow_dispatch:
     inputs:
       version:
-        description: League Beta version
+        description: League version (stable or Beta)
         required: true
-        default: '1.0.0-beta.17'
+        default: '1.0.0'
         type: string
       prior_candidate_run:
         description: Optional workflow run containing an earlier candidate to upgrade
@@ -30,7 +32,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 90
     env:
-      LEAGUE_VERSION: ${{ inputs.version }}
+      LEAGUE_VERSION: ${{ inputs.version || '1.0.0' }}
       LEAGUE_PIN: 14557723706ccc0e0a9d62c470141d4cb7190fcd
       RUSTUP_TOOLCHAIN: 1.100.0
       CARGO_INCREMENTAL: '0'
@@ -49,7 +51,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          if ($env:LEAGUE_VERSION -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-beta\.(0|[1-9][0-9]*)$') { throw 'Expected x.y.z-beta.n.' }
+          if ($env:LEAGUE_VERSION -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-beta\.(0|[1-9][0-9]*))?\z') { throw 'Expected x.y.z or x.y.z-beta.n.' }
           rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --target x86_64-pc-windows-msvc
           $source = Join-Path $env:RUNNER_TEMP 'akari-source'
           git init --quiet $source
@@ -75,6 +77,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $source = Join-Path $env:RUNNER_TEMP 'akari-source'
+          ./packaging/windows/tests/verify-version.ps1
           node --test packaging/windows/league-standalone/native-renderer/build.test.mjs packaging/windows/league-standalone/native-renderer/desktop-ui.test.mjs packaging/windows/league-standalone/native-renderer/tauri-ipc.test.mjs packaging/windows/league-standalone/league-update.test.mjs packaging/windows/league-standalone/companion-window-demand.test.mjs packaging/windows/league-standalone/league-profile.test.mjs
           node packaging/windows/league-standalone/test-native-shell-links.cjs $source
           ./packaging/windows/league-standalone/test-stage-logger.ps1 -PinnedSource $source
@@ -93,10 +96,10 @@ jobs:
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: HKsLGT-${{ inputs.version }}-windows-x64
+          name: HKsLGT-${{ inputs.version || '1.0.0' }}-windows-x64
           path: |
-            ${{ runner.temp }}/hkslgt-out/MaxGameStudioLeague_${{ inputs.version }}_x64-setup.exe
-            ${{ runner.temp }}/hkslgt-out/MaxGameStudioLeague_${{ inputs.version }}_x64-setup.exe.sha256
+            ${{ runner.temp }}/hkslgt-out/MaxGameStudioLeague_${{ inputs.version || '1.0.0' }}_x64-setup.exe
+            ${{ runner.temp }}/hkslgt-out/MaxGameStudioLeague_${{ inputs.version || '1.0.0' }}_x64-setup.exe.sha256
             ${{ runner.temp }}/hkslgt-out/provenance.json
           if-no-files-found: error
           compression-level: 0
@@ -115,7 +118,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           if ($env:PREVIOUS_RUN -cnotmatch '^[1-9][0-9]*$' -or $env:PREVIOUS_DIGEST -cnotmatch '^[a-f0-9]{64}$') { throw 'Supply a run ID and verified installer SHA-256 together.' }
           $previous = $env:PREVIOUS_VERSION ? $env:PREVIOUS_VERSION : $env:LEAGUE_VERSION
-          if ($previous -cnotmatch '^\d+\.\d+\.\d+-beta\.\d+$') { throw 'Expected an earlier League Beta version.' }
+          if ($previous -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-beta\.(0|[1-9][0-9]*))?\z') { throw 'Expected an earlier League version.' }
           $dir = Join-Path $env:RUNNER_TEMP 'previous-candidate'
           gh run download $env:PREVIOUS_RUN --repo $env:GITHUB_REPOSITORY --name "HKsLGT-$previous-windows-x64" --dir $dir
           $file = Join-Path $dir "MaxGameStudioLeague_$($previous)_x64-setup.exe"
@@ -138,3 +141,45 @@ jobs:
           ./packaging/windows/tests/verify-hkslgt-overlay.ps1 -Installer $installer -Version $env:LEAGUE_VERSION -ExecutableSha256 $proof.executableSha256 -PriorCandidateInstaller $env:HKSLGT_PREVIOUS_INSTALLER @baselineOptions
           $sha = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($sha -cne $proof.installerSha256 -or (Get-Content -Raw -LiteralPath "$installer.sha256").Trim() -cne "$sha *$name") { throw 'Installer checksum mismatch.' }
+
+  machine-upgrade:
+    needs: verify
+    if: github.event_name == 'push' || inputs.version == '1.0.0'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        origin: [currentuser, allusers]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: HKsLGT-1.0.0-windows-x64
+          path: ${{ runner.temp }}/hkslgt-stable
+      - name: Verify exact 1.0.0 all-users upgrade from ${{ matrix.origin }}
+        shell: pwsh
+        env:
+          BASELINE_SCOPE: ${{ matrix.origin }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'hkslgt-stable'
+          $proof = Get-Content -LiteralPath (Join-Path $out 'provenance.json') -Raw | ConvertFrom-Json
+          $name = 'MaxGameStudioLeague_1.0.0_x64-setup.exe'
+          $installer = Join-Path $out $name
+          $digest = (Get-FileHash -LiteralPath $installer).Hash.ToLowerInvariant()
+          if ($proof.version -cne '1.0.0' -or $proof.installer -cne $name -or
+              $proof.sourceCommit -cne $env:GITHUB_SHA -or $proof.workflowRunId -ne $env:GITHUB_RUN_ID -or
+              $proof.installerSha256 -cne $digest -or (Get-Content "$installer.sha256" -Raw).Trim() -cne "$digest *$name") {
+            throw 'Unexpected installer, commit, digest or workflow run.'
+          }
+          $baseline = Get-Content -LiteralPath './packaging/windows/beta-baseline.json' -Raw | ConvertFrom-Json
+          $options = @{
+            Installer = $installer; Version = $proof.version; ExecutableSha256 = $proof.executableSha256
+            BaselineRepository = 'HKsLGT'; BaselineVersion = $baseline.version; BaselineSha256 = $baseline.installerSha256
+            InstallScope = 'allusers'; UserToMachine = ($env:BASELINE_SCOPE -eq 'currentuser')
+          }
+          ./packaging/windows/tests/verify-hkslgt-overlay.ps1 @options
+          Write-Host "Verified $digest from $env:BASELINE_SCOPE to allusers"

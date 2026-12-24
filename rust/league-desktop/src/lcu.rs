@@ -46,7 +46,7 @@ XWehWA==
 -----END CERTIFICATE-----";
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(4);
+pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(4);
 const AUX_SELECTION_READ_TIMEOUT: Duration = Duration::from_millis(500);
 
 #[path = "player_search.rs"]

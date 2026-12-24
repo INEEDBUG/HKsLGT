@@ -14,10 +14,10 @@
 
 <script lang="ts">
 import { ref, shallowRef } from 'vue'
-import { leagueUpdate, leagueUpdateFeed } from './league-update'
+import { checkLeagueUpdate } from './league-update'
 
 const status = ref<'idle' | 'checking' | 'current' | 'available' | 'error'>('idle')
-const update = shallowRef<ReturnType<typeof leagueUpdate>>(null)
+const update = shallowRef<Awaited<ReturnType<typeof checkLeagueUpdate>>>(null)
 let autoChecked = false
 </script>
 
@@ -35,11 +35,7 @@ async function check(manual = true) {
   if (status.value === 'checking') return
   status.value = 'checking'
   try {
-    const response = await fetch(leagueUpdateFeed(app.version), {
-      cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(6000)
-    })
-    if (!response.ok) throw new Error('League manifest unavailable')
-    update.value = leagueUpdate(await response.json(), app.version)
+    update.value = await checkLeagueUpdate(app.version)
     status.value = update.value ? 'available' : manual ? 'current' : 'idle'
   } catch {
     update.value = null

@@ -1,6 +1,6 @@
 #Requires -Version 7.0
 param(
-  [Parameter(Mandatory)][ValidatePattern('^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-beta\.(0|[1-9]\d*)$')][string]$Version,
+  [Parameter(Mandatory)][ValidatePattern('(?-i)^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-beta\.(0|[1-9][0-9]*))?\z')][string]$Version,
   [Parameter(Mandatory)][string]$SourceDir,
   [Parameter(Mandatory)][string]$OutputDir,
   [string]$PredecessorCatalog,
@@ -23,7 +23,8 @@ $revision = (git -C $root rev-parse HEAD).Trim()
 if ($env:GITHUB_SHA -and $revision -cne $env:GITHUB_SHA) { throw 'Unexpected workflow checkout.' }
 
 $known = [ordered]@{
-  # Exact native inventories from the delivered beta.21 through beta.32 installers.
+  # Exact native inventories from the delivered beta.21 through beta.33 installers.
+  'trusted-1.0.0-beta.33.json' = '8337830437964e75e80b9a325017faee154a7ad8edcf853c2c04df126d8db2f8'
   'trusted-1.0.0-beta.32.json' = 'b9292fcd2b8a69c067a6301a381739ec1b2e141732f21c24b601eec0d89fd512'
   'trusted-1.0.0-beta.31.json' = '7be958abf4b942b410a389d883c9af367630a6eed20a8a8e95147e2cf94e2222'
   'trusted-1.0.0-beta.30.json' = '32552cc4e432ad9dc8983d2df9d1e2862fe7aee42cf92e31331bf82bb89f7181'

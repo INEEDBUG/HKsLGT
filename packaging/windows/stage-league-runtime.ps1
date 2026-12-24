@@ -3,7 +3,7 @@
 param(
   [Parameter(Mandatory)][string]$SourceDir,
   [Parameter(Mandatory)][string]$OutputDir,
-  [Parameter(Mandatory)][ValidatePattern('^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-beta\.(0|[1-9]\d*)$')][string]$Version
+  [Parameter(Mandatory)][ValidatePattern('(?-i)^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-beta\.(0|[1-9][0-9]*))?\z')][string]$Version
 )
 
 $ErrorActionPreference = 'Stop'

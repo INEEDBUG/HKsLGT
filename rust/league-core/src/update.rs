@@ -1,6 +1,6 @@
 use serde::Serialize;
 use serde_json::Value;
-use std::{error::Error, fmt};
+use std::{cmp::Ordering, error::Error, fmt};
 
 const REPOSITORY: &str = "INEEDBUG/HKsLGT";
 const PRODUCT: &str = "maxgamestudio-league";
@@ -17,6 +17,20 @@ pub struct LeagueFeedIdentity {
     pub product: &'static str,
     pub channel: &'static str,
     pub url: &'static str,
+}
+
+impl LeagueFeedIdentity {
+    pub const STABLE: Self = Self {
+        product: PRODUCT,
+        channel: "stable",
+        url: "https://raw.githubusercontent.com/INEEDBUG/HKsLGT/updater/league-latest.json",
+    };
+
+    pub const BETA: Self = Self {
+        product: PRODUCT,
+        channel: "beta",
+        url: "https://raw.githubusercontent.com/INEEDBUG/HKsLGT/updater/league-beta.json",
+    };
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,10 +52,29 @@ impl fmt::Display for UpdateError {
 
 impl Error for UpdateError {}
 
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(PartialEq, Eq)]
 struct Version {
     numbers: [u64; 3],
     beta: Option<u64>,
+}
+
+impl PartialOrd for Version {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Version {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.numbers
+            .cmp(&other.numbers)
+            .then_with(|| match (self.beta, other.beta) {
+                (Some(left), Some(right)) => left.cmp(&right),
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (None, None) => Ordering::Equal,
+            })
+    }
 }
 
 impl Version {
@@ -90,33 +123,36 @@ pub fn league_update_feed(current: &str) -> Result<&'static str, UpdateError> {
 
 pub fn league_feed_identity(current: &str) -> Result<LeagueFeedIdentity, UpdateError> {
     let installed = parse_version(current).ok_or(UpdateError::Version)?;
-    Ok(LeagueFeedIdentity {
-        product: PRODUCT,
-        channel: installed.channel(),
-        url: if installed.beta.is_some() {
-            "https://raw.githubusercontent.com/INEEDBUG/HKsLGT/updater/league-beta.json"
-        } else {
-            "https://raw.githubusercontent.com/INEEDBUG/HKsLGT/updater/league-latest.json"
-        },
+    Ok(if installed.beta.is_some() {
+        LeagueFeedIdentity::BETA
+    } else {
+        LeagueFeedIdentity::STABLE
     })
 }
 
 pub fn league_update(info: &Value, current: &str) -> Result<Option<LeagueUpdate>, UpdateError> {
-    evaluate_update(info, current, false)
+    evaluate_update(info, current, None)
 }
 
-/// Evaluate a response from the installed application's own published channel.
+/// Validate against the specific feed that returned the manifest.
 pub fn league_update_from_feed(
     info: &Value,
     current: &str,
+    feed: LeagueFeedIdentity,
 ) -> Result<Option<LeagueUpdate>, UpdateError> {
-    evaluate_update(info, current, true)
+    evaluate_update(info, current, Some(feed.channel))
+}
+
+pub fn compare_league_versions(left: &str, right: &str) -> Result<Ordering, UpdateError> {
+    let left = parse_version(left).ok_or(UpdateError::Version)?;
+    let right = parse_version(right).ok_or(UpdateError::Version)?;
+    Ok(left.cmp(&right))
 }
 
 fn evaluate_update(
     info: &Value,
     current: &str,
-    published_feed: bool,
+    feed_channel: Option<&str>,
 ) -> Result<Option<LeagueUpdate>, UpdateError> {
     // The original checks the installed version before inspecting an object or array's fields.
     if !info.is_object() && !info.is_array() {
@@ -138,17 +174,17 @@ fn evaluate_update(
         return Err(UpdateError::Manifest);
     }
     let remote = parse_version(version).ok_or(UpdateError::Version)?;
-    if channel != remote.channel() {
+    if channel != remote.channel() || feed_channel.is_some_and(|expected| channel != expected) {
         return Err(UpdateError::Channel);
     }
-    if channel != installed.channel() {
-        return if installed.beta.is_none() && !published_feed {
-            Ok(None)
-        } else {
+    if installed.beta.is_none() && remote.beta.is_some() {
+        return if feed_channel.is_some() {
             Err(UpdateError::Channel)
+        } else {
+            Ok(None)
         };
     }
-    if published_feed
+    if feed_channel.is_some()
         && !info["sha256"].as_str().is_some_and(|digest| {
             digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
         })

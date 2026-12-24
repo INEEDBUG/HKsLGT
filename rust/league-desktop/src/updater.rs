@@ -1,6 +1,7 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use maxgamestudio_league_core::update::{
-    league_feed_identity, league_update_from_feed, LeagueFeedIdentity, LeagueUpdate, UpdateError,
+    compare_league_versions, league_feed_identity, league_update_from_feed, LeagueFeedIdentity,
+    LeagueUpdate, UpdateError,
 };
 use minisign_verify::{PublicKey, Signature};
 use reqwest::{
@@ -99,12 +100,16 @@ impl LeagueUpdater {
             .client
             .get_or_try_init(|| async { build_client() })
             .await?;
-        let response = manifest_request(client, feed.url)
-            .send()
-            .await
-            .map_err(request_error)?;
-        let manifest = bounded_manifest(response).await?;
-        let offer = parse_manifest(&manifest, current, LEAGUE_PUBLIC_KEY)?;
+        let offer = if feed == LeagueFeedIdentity::BETA {
+            let (stable, beta) = futures_util::future::join(
+                fetch_offer(client, current, LeagueFeedIdentity::STABLE),
+                fetch_offer(client, current, feed),
+            )
+            .await;
+            select_beta_update(stable, beta)?
+        } else {
+            fetch_offer(client, current, feed).await?
+        };
         let available_version = offer.as_ref().map(|offer| offer.update.version.clone());
         *verified = offer;
         Ok(UpdateCheck {
@@ -266,6 +271,39 @@ fn verify_installer(offer: &DownloadOffer, mut file: impl Read) -> Result<(), Ch
     verifier.finalize().map_err(|_| CheckError::Signature)
 }
 
+async fn fetch_offer(
+    client: &Client,
+    current: &str,
+    feed: LeagueFeedIdentity,
+) -> Result<Option<DownloadOffer>, CheckError> {
+    let response = manifest_request(client, feed.url)
+        .send()
+        .await
+        .map_err(request_error)?;
+    let manifest = bounded_manifest(response).await?;
+    parse_manifest(&manifest, current, feed, LEAGUE_PUBLIC_KEY)
+}
+
+fn select_beta_update(
+    stable: Result<Option<DownloadOffer>, CheckError>,
+    beta: Result<Option<DownloadOffer>, CheckError>,
+) -> Result<Option<DownloadOffer>, CheckError> {
+    match (stable, beta) {
+        (Ok(Some(stable)), Ok(Some(beta))) => {
+            let beta_is_newer =
+                compare_league_versions(&beta.update.version, &stable.update.version)
+                    .map_err(CheckError::Manifest)?
+                    .is_gt();
+            Ok(Some(if beta_is_newer { beta } else { stable }))
+        }
+        (Ok(Some(offer)), _) | (_, Ok(Some(offer))) => Ok(Some(offer)),
+        // A channel can have no published release yet.
+        (Ok(None), Ok(None) | Err(CheckError::Status(404)))
+        | (Err(CheckError::Status(404)), Ok(None)) => Ok(None),
+        (Err(error), _) | (_, Err(error)) => Err(error),
+    }
+}
+
 fn manifest_request(client: &Client, url: &str) -> RequestBuilder {
     client
         .get(url)
@@ -304,11 +342,13 @@ async fn bounded_manifest(mut response: Response) -> Result<Vec<u8>, CheckError>
 fn parse_manifest(
     body: &[u8],
     current: &str,
+    feed: LeagueFeedIdentity,
     key: &str,
 ) -> Result<Option<DownloadOffer>, CheckError> {
     let payload =
         serde_json::from_slice(body).map_err(|_| CheckError::Manifest(UpdateError::Manifest))?;
-    let Some(update) = league_update_from_feed(&payload, current).map_err(CheckError::Manifest)?
+    let Some(update) =
+        league_update_from_feed(&payload, current, feed).map_err(CheckError::Manifest)?
     else {
         return Ok(None);
     };

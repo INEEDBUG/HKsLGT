@@ -176,9 +176,9 @@ const UPDATE_BUTTON_TRANSFORMS = [
       :disabled="status === 'checking'" @click="openDownload">
       {{ (english ? 'Download ' : '下载 ') + update }}`
   ],
-  ["import { leagueUpdate, leagueUpdateFeed } from './league-update'\n", ''],
+  ["import { checkLeagueUpdate } from './league-update'\n", ''],
   [
-    'const update = shallowRef<ReturnType<typeof leagueUpdate>>(null)',
+    'const update = shallowRef<Awaited<ReturnType<typeof checkLeagueUpdate>>>(null)',
     `const update = shallowRef<string | null>(null)
 const downloading = ref(false)`
   ],
@@ -194,11 +194,7 @@ import { AkariIpcRenderer } from '@renderer-shared/shards/ipc'`
     "  if (status.value === 'checking' || downloading.value) return"
   ],
   [
-    `    const response = await fetch(leagueUpdateFeed(app.version), {
-      cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(6000)
-    })
-    if (!response.ok) throw new Error('League manifest unavailable')
-    update.value = leagueUpdate(await response.json(), app.version)`,
+    `    update.value = await checkLeagueUpdate(app.version)`,
     `    const result = await ipc.call<{ availableVersion: string | null }>('league-update-main', 'check')
     update.value = result.availableVersion`
   ],

@@ -7,7 +7,7 @@
 <p align="center">英雄联盟海克斯大乱斗工具箱</p>
 
 <p align="center">
-  <a href="https://github.com/INEEDBUG/HKsLGT/releases"><strong>下载 Windows Beta</strong></a>
+  <a href="https://github.com/INEEDBUG/HKsLGT/releases"><strong>下载 Windows 版</strong></a>
   · <a href="#安装与升级">安装与升级</a>
   · <a href="#智能应用控制">智能应用控制</a>
   · <a href="https://github.com/INEEDBUG/HKsLGT/issues">报告问题</a>
@@ -25,22 +25,29 @@
 
 在「自动操作 → 自动游戏流程」可设置匹配超时、重新连接、房主转交、房间邀请和阵营提示。在「自动操作 → 其他」可预约邀请好友、设置私聊回复。升级会沿用旧设置，之前开启的自动回复和邀请可能会实际发出消息或邀请。
 
-英雄联盟客户端未连接时，战绩、玩家查询和对局数据会等待客户端。OP.GG 和 RESG 的显示取决于游戏阶段与数据可用性。Beta 中仍可看到领取工具和好友工具，这两项功能的 Rust 迁移尚未完成。
+英雄联盟客户端未连接时，战绩、玩家查询和对局数据会等待客户端。OP.GG 和 RESG 的显示取决于游戏阶段与数据可用性。目前仍可看到领取工具和好友工具，这两项功能的 Rust 迁移尚未完成。
 
 ## 安装与升级
 
-1. 从 [GitHub Releases](https://github.com/INEEDBUG/HKsLGT/releases) 下载最新 Beta 的 `MaxGameStudioLeague_*_x64-setup.exe`。可用 `.sha256` 文件核对下载。
+1. 从 [GitHub Releases](https://github.com/INEEDBUG/HKsLGT/releases) 下载标注为 Latest 的正式版 `MaxGameStudioLeague_*_x64-setup.exe`。可用 `.sha256` 文件核对下载。
 2. 关闭旧工具箱，打开安装包。「仅为我安装」可自行选择程序目录。「为所有用户安装」会请求管理员权限，程序放在 Program Files。两种范围都可以设置独立的数据目录。
 3. 从旧版升级时，保留安装器识别出的程序和数据目录，直接覆盖即可。自定义目录时，请给程序和数据分别选位置。全新安装的程序目录应为空。
 4. 从总览或平时的入口启动英雄联盟并登录，再打开工具箱需要使用的页面。
 
-旧版 MaxGameStudio League 的 Beta 用户可在总览点击「检查工具箱更新」，获取迁移版。安装迁移版后，工具箱通过 HKsLGT 检查后续 Beta。[覆盖升级验收](https://github.com/INEEDBUG/HKsLGT/actions/runs/45467667291)
+### 选择更新通道
+
+- **正式版**只检查正式更新。即使测试版的版本号更高，也不会收到测试版提示。
+- **Beta** 可以升级到正式版。使用 1.0.0-beta.33 或更早的独立版时，在总览检查更新，先安装 beta.34，再检查一次即可升级到 1.0.0。也可以直接下载正式版覆盖安装。
+- **从 MaxGameStudio League 迁移**时，先通过原工具箱的「检查工具箱更新」获取迁移版。HKsLGT 的更新独立于 MaxGameStudio。
+- 切换到「为所有用户安装」会更改程序安装范围，每个 Windows 账号仍然使用自己的数据目录。升级时请从原 Windows 账号启动安装器。
+
+应用内下载会核对产品、版本、来源、文件名、SHA-256 和 Tauri 更新签名。这个签名用于验证更新包，Windows 会单独判断发布者是否可信。
 
 ### 智能应用控制
 
 **先看 Windows 版本。** 按 `Win + R` 输入 `winver`。智能应用控制从 **Windows 11 22H2（内部版本 22621）** 开始提供，是否启用可在 Windows 安全中心查看。版本号相同的设备也可能有不同的开关状态。[微软版本说明](https://learn.microsoft.com/zh-cn/windows/security/application-security/application-control/app-control-for-business/appcontrol)
 
-当前 Beta 安装包没有 Windows 可信发布者签名。如果安装或启动时明确出现「智能应用控制已阻止可能不安全的应用」，请先确认下载来自本仓库的 Releases，并核对 SHA-256。确认要继续试用后，可以在允许重新开启该功能的 Windows 11 版本上操作：
+当前 Windows 安装包没有 Windows 可信发布者签名。如果安装或启动时明确出现「智能应用控制已阻止可能不安全的应用」，请先确认下载来自本仓库的 Releases，并核对 SHA-256。确认要继续试用后，可以在允许重新开启该功能的 Windows 11 版本上操作：
 
 1. 进入 **Windows 安全中心 → 应用和浏览器控制 → 智能应用控制设置**。
 2. 选择 **关闭**，再打开安装包。此设置作用于整台电脑。

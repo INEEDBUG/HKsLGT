@@ -1,7 +1,7 @@
 use maxgamestudio_league_core::{
     update::{
         league_feed_identity, league_update, league_update_feed, league_update_from_feed,
-        UpdateError,
+        LeagueFeedIdentity, UpdateError,
     },
     window_demand::{
         companion_window_demand, CompanionWindowKind, CompanionWindowState, WindowDemand,
@@ -92,22 +92,27 @@ fn native_feed_rejects_the_other_channel_and_non_league_assets() {
         beta.url,
         "https://raw.githubusercontent.com/INEEDBUG/HKsLGT/updater/league-beta.json"
     );
-    let update = league_update_from_feed(&published, prior).unwrap().unwrap();
+    let update = league_update_from_feed(&published, prior, beta)
+        .unwrap()
+        .unwrap();
     assert_eq!(update.version, version);
     assert_eq!(update.url, url);
     let mut legacy = published.clone();
     legacy["url"] = json!(url.replace("/HKsLGT/", "/MaxGameStudio/"));
     assert_eq!(
-        league_update_from_feed(&legacy, prior),
+        league_update_from_feed(&legacy, prior, beta),
         Err(UpdateError::Manifest)
     );
-    assert_eq!(league_update_from_feed(&published, version).unwrap(), None);
     assert_eq!(
-        league_update_from_feed(&published, "1.0.0-beta.11").unwrap(),
+        league_update_from_feed(&published, version, beta).unwrap(),
         None
     );
     assert_eq!(
-        league_update_from_feed(&published, "1.0.0"),
+        league_update_from_feed(&published, "1.0.0-beta.11", beta).unwrap(),
+        None
+    );
+    assert_eq!(
+        league_update_from_feed(&published, "1.0.0", LeagueFeedIdentity::STABLE),
         Err(UpdateError::Channel)
     );
     for (field, invalid) in [
@@ -119,11 +124,11 @@ fn native_feed_rejects_the_other_channel_and_non_league_assets() {
     ] {
         let mut wrong = published.clone();
         wrong[field] = json!(invalid);
-        assert!(league_update_from_feed(&wrong, prior).is_err(), "{field}");
+        assert!(league_update_from_feed(&wrong, prior, beta).is_err(), "{field}");
     }
     let mut no_digest = published;
     no_digest.as_object_mut().unwrap().remove("sha256");
-    assert!(league_update_from_feed(&no_digest, prior).is_err());
+    assert!(league_update_from_feed(&no_digest, prior, beta).is_err());
 }
 
 #[test]
@@ -141,15 +146,26 @@ fn native_stable_feed_identity_and_eligible_download_match_the_installed_channel
         "url": "https://github.com/INEEDBUG/HKsLGT/releases/download/league-v1.0.1/MaxGameStudioLeague_1.0.1_x64-setup.exe",
     });
     assert_eq!(
-        league_update_from_feed(&published, "1.0.0")
+        league_update_from_feed(&published, "1.0.0", LeagueFeedIdentity::STABLE)
             .unwrap()
             .unwrap()
             .version,
         "1.0.1"
     );
     assert_eq!(
-        league_update_from_feed(&published, "1.0.0-beta.10"),
+        league_update_from_feed(&published, "1.0.0-beta.10", stable)
+            .unwrap()
+            .unwrap()
+            .version,
+        "1.0.1"
+    );
+    assert_eq!(
+        league_update_from_feed(&published, "1.0.0-beta.10", LeagueFeedIdentity::BETA),
         Err(UpdateError::Channel)
+    );
+    assert_eq!(
+        league_update_from_feed(&published, "1.0.2-beta.0", stable).unwrap(),
+        None
     );
 }
 

@@ -10,8 +10,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($Version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-beta\.(0|[1-9][0-9]*)$') {
-  throw 'Expected a League Beta version x.y.z-beta.n.'
+if ($Version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-beta\.(0|[1-9][0-9]*))?\z') {
+  throw 'Expected a League version x.y.z or x.y.z-beta.n.'
 }
 $source = (Resolve-Path -LiteralPath $SourceDir).Path
 $unpacked = (Resolve-Path -LiteralPath $UnpackedDir).Path
