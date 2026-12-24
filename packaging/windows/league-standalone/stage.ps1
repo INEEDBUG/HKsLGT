@@ -1,4 +1,4 @@
-﻿param([Parameter(Mandatory = $true)][string]$SourceRoot)
+param([Parameter(Mandatory = $true)][string]$SourceRoot)
 
 $ErrorActionPreference = 'Stop'
 $utf8 = [Text.UTF8Encoding]::new($false)
@@ -24,7 +24,8 @@ foreach ($name in @('profile-bootstrap.ts', 'league-profile.ts')) {
 }
 $overviewDir = Join-Path $SourceRoot 'src\renderer\src-main-window\views\league-overview'
 New-Item -ItemType Directory -Path $overviewDir -Force | Out-Null
-foreach ($name in @('LeagueOverview.vue', 'LeaguePlayerSearch.vue', 'LeagueUpdateButton.vue', 'league-update.ts')) {
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'backgrounds') -Destination $overviewDir -Recurse
+foreach ($name in @('LeagueOverview.vue', 'LeagueRecentMatches.vue', 'LeaguePlayerSearch.vue', 'LeagueUpdateButton.vue', 'league-update.ts')) {
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $overviewDir
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'installer.nsh') -Destination (Join-Path $SourceRoot 'build\mgs-league-installer.nsh')
@@ -205,11 +206,14 @@ $sidebar = Join-Path $renderer 'components\sidebar\Sidebar.vue'
 Update-StandaloneSource (Join-Path $renderer 'shards\main-window-ui\store.ts') 'sidebarCollapsed: true,' 'sidebarCollapsed: false,'
 Update-StandaloneSource $sidebar "import AkariLogo from '@renderer-shared/assets/icon/AkariLogo.vue'" @'
 import leagueLogo from '@renderer-shared/assets/ico/league.ico?url'
-import { Home24Regular as HomeIcon } from '@vicons/fluent'
+import {
+  Home24Regular as HomeIcon, Search24Regular, Cursor24Regular,
+  Window24Regular, Briefcase24Regular, DataHistogram24Regular, Flash24Regular, Games24Regular
+} from '@vicons/fluent'
 import { useMainWindowAppContext } from '@main-window/context'
 '@
 Update-StandaloneSource $sidebar '<AkariLogo />' '<img :src="leagueLogo" class="league-sidebar-mark" width="26" height="26" alt="" />'
-Update-StandaloneSource $sidebar "{{ t('appName', { ns: 'common' }) }}" "{{ english ? 'League Toolbox' : '英雄联盟工具箱' }}"
+Update-StandaloneSource $sidebar "{{ t('appName', { ns: 'common' }) }}" "<strong>HKsLGT</strong><small>{{ english ? 'League Toolbox' : '英雄联盟工具箱' }}</small>"
 Update-StandaloneSource $sidebar 'const as = useAppCommonStore()' @'
 const as = useAppCommonStore()
 const english = computed(() => as.settings.locale.startsWith('en'))
@@ -224,23 +228,27 @@ Update-StandaloneSource $sidebar "    {`n      key: 'player-tabs'," @'
     {
       key: 'player-tabs',
 '@
-Update-StandaloneSource $sidebar '      name: t(''navigation.sidebar.menu.toolkit'')' @'
-      name: t('navigation.sidebar.menu.toolkit')
-    },
-    {
-      key: 'league-lookup',
-      icon: renderIcon(AnalyticsRoundIcon),
-      name: english.value ? 'Player lookup' : '玩家查询'
-    },
-    {
+Update-StandaloneSource $sidebar 'icon: renderIcon(AnalyticsRoundIcon)' 'icon: renderIcon(DataHistogram24Regular)'
+Update-StandaloneSource $sidebar 'icon: renderIcon(Games24FilledIcon)' 'icon: renderIcon(Games24Regular)'
+Update-StandaloneSource $sidebar 'icon: renderIcon(AiStatusIcon)' 'icon: renderIcon(Flash24Regular)'
+Update-StandaloneSource $sidebar 'icon: renderIcon(ToolFilledIcon)' 'icon: renderIcon(Briefcase24Regular)'
+Update-StandaloneSource $sidebar "      key: 'toolkit'," @'
       key: 'league-runes',
-      icon: renderIcon(ToolFilledIcon),
+      icon: renderIcon(Cursor24Regular),
       name: english.value ? 'Auto pick / ban' : '自动选择 / 禁用'
     },
     {
       key: 'league-windows',
-      icon: renderIcon(Games24FilledIcon),
+      icon: renderIcon(Window24Regular),
       name: english.value ? 'Companion windows' : '辅助窗口'
+    },
+    {
+      key: 'league-lookup',
+      icon: renderIcon(Search24Regular),
+      name: english.value ? 'Player lookup' : '玩家查询'
+    },
+    {
+      key: 'toolkit',
 '@
 Update-StandaloneSource $sidebar '    await router.replace({ name: val })' @'
     if (val === 'league-windows') return openSettingsModal('multi-window')
@@ -293,7 +301,14 @@ Update-StandaloneSource $startup "import { NEllipsis, NIcon, NScrollbar, NSpin, 
 
 $about = Join-Path $renderer 'components\settings-modal\AboutPane.vue'
 Update-StandaloneSource $about '<div class="flex justify-center">' @'
-<div class="flex flex-wrap items-center justify-center gap-3">
+<p class="text-xs leading-normal">
+          HKsLGT 未获 Riot Games 背书。英雄插画及游戏素材归 Riot Games 所有。<br />
+          HKsLGT isn’t endorsed by Riot Games and doesn’t reflect the views or opinions of Riot Games
+          or anyone officially involved in producing or managing League of Legends.
+          League of Legends and Riot Games are trademarks or registered trademarks of Riot Games, Inc.
+          League of Legends © Riot Games, Inc.
+        </p>
+        <div class="flex flex-wrap items-center justify-center gap-3">
           <LeagueUpdateButton />
 '@
 Update-StandaloneSource $about '<script setup lang="tsx">' @'

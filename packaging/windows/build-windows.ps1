@@ -23,7 +23,8 @@ $revision = (git -C $root rev-parse HEAD).Trim()
 if ($env:GITHUB_SHA -and $revision -cne $env:GITHUB_SHA) { throw 'Unexpected workflow checkout.' }
 
 $known = [ordered]@{
-  # Exact native inventories from the delivered beta.21 through beta.31 installers.
+  # Exact native inventories from the delivered beta.21 through beta.32 installers.
+  'trusted-1.0.0-beta.32.json' = 'b9292fcd2b8a69c067a6301a381739ec1b2e141732f21c24b601eec0d89fd512'
   'trusted-1.0.0-beta.31.json' = '7be958abf4b942b410a389d883c9af367630a6eed20a8a8e95147e2cf94e2222'
   'trusted-1.0.0-beta.30.json' = '32552cc4e432ad9dc8983d2df9d1e2862fe7aee42cf92e31331bf82bb89f7181'
   'trusted-1.0.0-beta.29.json' = 'cfb45e58556743d2a904b60ae0fcf9e687cc2daf4d4d20cf60a768c9249b17e9'

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { join, resolve } from 'node:path'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { stripTypeScriptTypes } from 'node:module'
 import { createNativeRendererConfig } from './build.mjs'
 
 const source = resolve('staged-league-fixture')
@@ -39,4 +40,30 @@ test('the overview announces ready check, reconnect and post-game states instead
       assert.ok(value && value !== 'Ready to use' && value !== '工具箱可用', state)
     }
   }
+})
+
+
+test('overview projects only the current summoner’s unambiguous ARAM results', () => {
+  const source = readFileSync(new URL('../LeagueRecentMatches.vue', import.meta.url), 'utf8')
+  const body = source.slice(source.indexOf('function projectMatch('), source.indexOf('const outcomeText'))
+  const project = new Function('computeWinResult', stripTypeScriptTypes(body) + '\nreturn projectMatch')(() => 'win')
+  const game = {
+    gameMode: 'KIWI', gameId: 99, gameDuration: 1001, gameCreation: 2000000,
+    participantIdentities: [
+      { participantId: 2, player: { puuid: 'SELF' } },
+      { participantId: 1, player: { puuid: 'ally' } }
+    ],
+    participants: [
+      { participantId: 1, championId: 44, stats: { kills: 1, deaths: 2, assists: 3, win: true } },
+      { participantId: 2, championId: 22, stats: { kills: 7, deaths: 0, assists: 12, win: true } }
+    ]
+  }
+  for (const gameMode of ['KIWI', 'ARAM']) {
+    const row = project({ ...game, gameMode }, 'self')
+    assert.deepEqual([row.championId, row.kills, row.deaths, row.assists], [22, 7, 0, 12])
+  }
+  assert.equal(project(game, 'other'), null)
+  assert.equal(project({ ...game, gameMode: 'CLASSIC' }, 'self'), null)
+  assert.equal(project({ ...game, participants: [...game.participants, game.participants[1]] }, 'self'), null)
+  assert.equal(project({ ...game, participantIdentities: [...game.participantIdentities, game.participantIdentities[0]] }, 'self'), null)
 })

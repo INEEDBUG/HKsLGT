@@ -37,13 +37,6 @@
   -webkit-font-smoothing: antialiased;
 }
 .app-frame.use-plain-bg:not(.mica) { background-color: var(--hk-canvas); }
-.app-frame .app-frame__left .app-sidebar {
-  background: var(--hk-bar);
-  box-shadow: inset -1px 0 var(--hk-line);
-}
-.app-frame:not(.use-plain-bg) .app-frame__left .app-sidebar {
-  background: color-mix(in srgb, var(--hk-bar) 86%, transparent);
-}
 .app-frame .app-sidebar .sidebar-menu .indicator-rail { display: none; }
 .app-frame .app-sidebar .menu-item .menu-item__inner {
   border-radius: 11px;
@@ -90,4 +83,129 @@
 @media (forced-colors: active) {
   .app-frame .app-sidebar .menu-item.active .menu-item__inner { border: 1px solid Highlight; }
   .app-frame .app-sidebar .menu-item:focus-visible .menu-item__inner { outline-color: Highlight; }
+}
+
+/* Keep navigation material separate from the full-resolution artwork. */
+:root {
+  --hk-pad: clamp(12px,1.65vw,28px);
+  --hk-muted: #435371;
+  --hk-edge: #ffffffab;
+  --hk-shelf: #f8fbffcf;
+  --hk-veil: #f4f9ff9e;
+  --hk-win: #0065b7;
+  --hk-loss: #bd1945;
+  --hk-wash: linear-gradient(90deg,#eff6ff29,#edf4ffd9 23%,#edf4ff80 43%,transparent 61%);
+  --hk-mist: radial-gradient(ellipse 30% 52% at 0% 12%,#acb8df,transparent 94%),
+    radial-gradient(ellipse 27% 50% at 18% 69%,#9dd6f4,transparent 90%),
+    radial-gradient(ellipse 25% 40% at 70% 82%,#e6cde5,transparent 99%),#eaf0fc;
+}
+[data-theme='dark'] {
+  --hk-muted: #c2cbe1;
+  --hk-edge: #f2f5ff50;
+  --hk-shelf: #161d2fc7;
+  --hk-veil: #101b3687;
+  --hk-action: #9dccff;
+  --hk-win: #76d4ff;
+  --hk-loss: #ff98ad;
+  --hk-wash: linear-gradient(90deg,#10183334,#0a12298c 24%,#08112677 43%,transparent 61%);
+  --hk-mist: radial-gradient(ellipse 28% 56% at 6% 15%,#716da1a6,transparent 97%),
+    radial-gradient(ellipse 27% 55% at 16% 71%,#2964a283,transparent 92%),
+    radial-gradient(ellipse 28% 35% at 72% 86%,#4a346790,transparent 95%),
+    linear-gradient(138deg,#172139,#0a1221 68%,#1b2137);
+}
+.app-frame:has(.league-overview) {
+  isolation: isolate;
+  background: var(--hk-mist);
+}
+.app-frame:has(.league-overview)::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: var(--hk-wash), var(--hk-art) var(--hk-position) 0 / var(--hk-size) auto no-repeat;
+  mask-image: linear-gradient(90deg,transparent 18%,#000 46%),
+              linear-gradient(#000 0%,#000 37%,#0006 64%,transparent 85%);
+  mask-composite: intersect;
+}
+.app-frame:has([data-scene='kindred']) {
+  --hk-art: url('./views/league-overview/backgrounds/Kindred_3.jpg');
+  --hk-position: -152%;
+  --hk-size: 111%;
+}
+.app-frame:has([data-scene='ahri']) {
+  --hk-art: url('./views/league-overview/backgrounds/Ahri_27.jpg');
+  --hk-position: -155%;
+  --hk-size: 106%;
+}
+.app-frame:has([data-scene='aurora']) {
+  --hk-art: url('./views/league-overview/backgrounds/Aurora_0.jpg');
+  --hk-position: -132%;
+  --hk-size: 110%;
+}
+.app-frame:has(.league-overview) .app-titlebar {
+  background: linear-gradient(180deg,var(--hk-shelf),transparent);
+  color: var(--hk-ink);
+}
+.app-frame .app-frame__left:has(.app-sidebar) {
+  margin: var(--hk-pad) 0 var(--hk-pad) var(--hk-pad);
+  background: none !important;
+  border: 0;
+}
+.app-frame .app-frame__left .app-sidebar {
+  --la-sidebar-width-expanded: clamp(194px,17.2vw,250px) !important;
+  --la-sidebar-width-collapsed: 64px !important;
+  --la-sidebar-icon-height: clamp(36px,5.55vh,48px) !important;
+  --la-sidebar-icon-horizontal-padding: 10px !important;
+  background: linear-gradient(135deg,#ffffff17,transparent 42%,#9acbff0d 82%,#e9f5ff12),var(--hk-veil);
+  box-shadow: inset 1px 1px 2px #fff3,inset -1px -1px 2px #e6efff21,0 8px 28px #080d2812;
+  border: 1px solid var(--hk-edge);
+  border-radius: 29px;
+  backdrop-filter: blur(20px) saturate(1.3);
+  box-sizing: border-box;
+  color: var(--hk-ink);
+}
+.app-frame .app-sidebar .app-sidebar__head { padding-block: clamp(10px,2.6vh,28px); gap: 9px; flex: none; }
+.app-frame .app-sidebar .app-sidebar__logo-icon {
+  display: grid; place-items: center;
+  width: 39px; height: 39px; background: #111e32; border-radius: 10px; filter: none;
+}
+.app-frame .app-sidebar .app-sidebar__logo-text { font-family: inherit; color: inherit; }
+.app-sidebar__logo-text strong { display: block; font-size: 19px; font-weight: 750; }
+.app-sidebar__logo-text small { font-size: 11px; color: var(--hk-secondary); }
+.app-frame .app-sidebar .sidebar-menu .menu-item__inner { border-radius: 28px; }
+.app-frame .app-sidebar .sidebar-menu .menu-item.active .menu-item__inner {
+  background: linear-gradient(145deg,#ffffff24,#b5e8ff03 56%,#b8e8ff26),var(--hk-tint);
+  box-shadow: inset 0 1px 1px #ffffff91,inset 1px 0 1px #ffffff30,inset -1px -1px 1px #e1f0ff45;
+}
+.app-frame .app-sidebar .sidebar-menu .menu-item.active .menu-item__label { color: var(--hk-ink); }
+.app-frame .app-sidebar .menu-item .menu-item__label { font-size: 14px; font-weight: 540; }
+@media (min-height: 705px) {
+  .app-frame .app-sidebar .menu-item:is([data-key='automation'],[data-key='league-lookup']) {
+    margin-top: clamp(15px,3.2vh,32px);
+  }
+  .app-frame .app-sidebar .menu-item:is([data-key='automation'],[data-key='league-lookup'])::before {
+    content: ''; position: absolute; top: clamp(-16px,-1.6vh,-7px); left: 15%; width: 70%; height: 1px;
+    background: var(--hk-line);
+  }
+}
+@media (max-height: 650px), (max-width: 940px) {
+  .app-frame .app-frame__left .app-sidebar {
+    --la-sidebar-icon-height: 34px !important;
+    --la-sidebar-width-expanded: 176px !important;
+  }
+  .app-frame .app-sidebar .app-sidebar__head { padding-block: 7px; }
+  .app-frame { --hk-pad: 8px; }
+}
+.app-frame:has(.reduce-glass) {
+  --hk-shelf: var(--hk-surface);
+  --hk-veil: var(--hk-bar);
+}
+.app-frame:has(.reduce-glass) :is(.app-sidebar,.overview-panel,.pill) { backdrop-filter: none; }
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .app-frame { --hk-shelf: var(--hk-surface); --hk-veil: var(--hk-bar); }
+  .app-frame :is(.app-sidebar,.overview-panel,.pill) { backdrop-filter: none; }
+}
+@media (forced-colors: active) {
+  .app-frame:has(.league-overview)::before { background: none; }
+  .league-overview :is(button, .overview-panel) { border: 1px solid ButtonText; }
 }

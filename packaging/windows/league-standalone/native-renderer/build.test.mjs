@@ -538,6 +538,8 @@ test('Mini shows the selected allies and local spells in a read-only team strip'
 import { NScrollbar } from 'naive-ui'
 </script>`
   const native = config.plugins[0].transform(original, filename)?.code ?? original
+  assert.ok(native.indexOf('<ChampSelectOperations') < native.indexOf('<ChampSelectActions'))
+  assert.equal(native.match(/<ChampSelectOperations\b/g)?.length, 1)
   const team = native.match(/<section\b[\s\S]*?<\/section>/)?.[0]
   assert.ok(team, 'the actual ChampSelect transform must render the team section')
   assert.match(team, /v-if="view\?\.team\?\.length"/)

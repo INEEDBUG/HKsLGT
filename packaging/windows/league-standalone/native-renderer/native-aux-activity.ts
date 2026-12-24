@@ -38,7 +38,7 @@ interface MiniTeamMember {
   spells: [number | null, number | null]
 }
 
-interface AuxView {
+export interface AuxView {
   phase: 'Lobby' | 'Matchmaking' | 'ReadyCheck' | 'ChampSelect'
   gameMode: 'ARAM' | 'KIWI' | ''
   queueName?: string | null

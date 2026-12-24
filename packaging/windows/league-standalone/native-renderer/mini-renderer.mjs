@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 export const MINI_ACTIVITY_MODULE = 'virtual:mgs-league-mini-activity'
@@ -7,15 +8,45 @@ const scopedClient = [
   `import { useNativeAuxClient, useNativeAuxActivity } from '${MINI_ACTIVITY_MODULE}'`
 ]
 
+const miniGlass = readFileSync(new URL('./mini-glass.css', import.meta.url), 'utf8')
+
 const miniPatches = {
+  'App.vue': [
+    ['</style>', '\n' + miniGlass + '</style>']
+  ],
+  'components/AuxWindowTitlebar.vue': [
+    ["{{ t('appName', { ns: 'common' }) }} - Mini", "HKsLGT · Mini"],
+    ['class="relative z-10000000', 'class="mini-titlebar relative z-10000000'],
+    ['<span class="text-xs text-black/90 dark:text-white/90"', '<span class="mini-title text-xs text-black/90 dark:text-white/90"'],
+    ['      <div\n        :title="aws.settings.pinned', '      <button\n        type="button"\n        :aria-pressed="aws.settings.pinned"\n        :aria-label="aws.settings.pinned ? t(\'auxWindow.titlebar.unpin\') : t(\'auxWindow.titlebar.pin\')"\n        :title="aws.settings.pinned'],
+    ...['minimize', 'close'].map(action => {
+      const label = "t('auxWindow.titlebar." + action + "')"
+      const anchor = '\n        v-if="!as.isMacOS"\n        :title="' + label + '"'
+      return ['      <div' + anchor, '      <button type="button" :aria-label="' + label + '"' + anchor]
+    }),
+    ...[
+      '<NIcon><PinFilledIcon /></NIcon>',
+      '<NIcon class="rotate-90"><DividerShort20RegularIcon /></NIcon>',
+      '<NIcon><CloseIcon /></NIcon>'
+    ].map(icon => [icon + '\n      </div>', icon + '\n      </button>']),
+    ['class="flex h-full w-11.25 cursor-pointer items-center justify-center text-xs text-black/80 transition-all [-webkit-app-region:no-drag] active:brightness-80', 'class="mini-window-button flex h-full w-11.25 cursor-pointer items-center justify-center text-xs text-black/80 transition-all [-webkit-app-region:no-drag] active:brightness-80'],
+    ['class="flex h-full w-11.25 cursor-pointer items-center justify-center text-xs text-black/80 transition-all [-webkit-app-region:no-drag] hover:bg-black/20', 'class="mini-window-button flex h-full w-11.25 cursor-pointer items-center justify-center text-xs text-black/80 transition-all [-webkit-app-region:no-drag] hover:bg-black/20'],
+    ['class="flex h-full w-11.25 cursor-pointer items-center justify-center text-xs transition-all [-webkit-app-region:no-drag] hover:bg-red-600', 'class="mini-window-button mini-window-button--close flex h-full w-11.25 cursor-pointer items-center justify-center text-xs transition-all [-webkit-app-region:no-drag] hover:bg-red-600']
+  ],
   'views/Indicator.vue': [
     ['  <KeepAlive>', '  <div class="aux-activity h-full" :data-phase="view?.phase">\n    <KeepAlive>'],
     ['  </KeepAlive>', '    </KeepAlive>\n  </div>']
   ],
   'views/ChampSelect.vue': [
-    ['    <BenchChampionsMini style="margin-bottom: 4px" />', `    <BenchChampionsMini style="margin-bottom: 4px" />
-    <section v-if="view?.team?.length" class="mini-team mb-2" aria-labelledby="mini-team-heading">
-      <h2 id="mini-team-heading" class="mb-1 text-xs font-medium">{{ chinese ? '我方阵容' : 'Team' }}</h2>
+    // Keep frequent actions above the optional progress, automation and skin cards.
+    ['    <ChampSelectOperations />\n', ''],
+    ['<ChampSelectActions style="margin-bottom: 4px" />', `<ChampSelectOperations />
+    <template v-if="!view?.championId || view?.localActions?.some(a => !a.completed)">
+      <ChampSelectActions style="margin-bottom: 4px" />
+    </template>`],
+    ['<NScrollbar class="box-border px-3 py-2">', '<NScrollbar class="mini-champion-view box-border px-3 py-2">'],
+    ['    <BenchChampionsMini style="margin-bottom: 4px" />', `    <section v-if="view?.team?.length" class="mini-team" aria-labelledby="mini-team-heading">
+      <h2 id="mini-team-heading" class="mini-section-title">{{ chinese ? '我方阵容' : 'Team' }}</h2>
       <ul class="grid grid-cols-5 gap-1">
         <li
           v-for="member in view.team"
@@ -40,18 +71,24 @@ const miniPatches = {
               role="img"
               :aria-label="chinese ? '尚未选择英雄' : 'No champion selected'"
             />
-            <div class="flex h-3.5 items-center gap-0.5">
+            <div class="mini-team-spells flex items-center gap-0.5">
               <template v-for="(spell, slot) in member.spells" :key="slot">
                 <span v-if="spell" class="mini-team-spell" :data-spell-id="spell" :title="resources.summonerSpells.name(spell)">
-                  <SummonerSpellDisplay :size="14" :spell-id="spell" :alt="resources.summonerSpells.name(spell)" disable-popover />
+                  <SummonerSpellDisplay :size="16" :spell-id="spell" :alt="resources.summonerSpells.name(spell)" disable-popover />
                 </span>
               </template>
             </div>
           </div>
-          <span v-if="member.isLocal" class="text-[10px] leading-3">{{ chinese ? '自己' : 'You' }}</span>
+          <span v-if="member.isLocal" class="mini-team-name">{{ chinese ? '自己' : 'You' }}</span>
+          <span
+            v-else-if="member.championId"
+            class="mini-team-name truncate"
+            :title="resources.champions.name(member.championId)"
+          >{{ resources.champions.name(member.championId) }}</span>
         </li>
       </ul>
-    </section>`],
+    </section>
+    <BenchChampionsMini style="margin-bottom: 4px" />`],
     ["import { NScrollbar } from 'naive-ui'", `import { NScrollbar } from 'naive-ui'
 import ChampionIcon from '@renderer-shared/components/widgets/ChampionIcon.vue'
 import SummonerSpellDisplay from '@renderer-shared/components/widgets/SummonerSpellDisplay.vue'
@@ -62,6 +99,7 @@ const { view, chinese } = useNativeAuxActivity()
 const resources = useGameResourceProvider()`]
   ],
   'views/Lounge.vue': [
+    ['<div class="relative box-border flex h-full flex-col items-center justify-center p-3">', '<div class="mini-lounge relative box-border flex h-full flex-col items-center justify-center p-3">'],
     [`      <LcuImage
         v-if="lcs.gameflow.session?.map?.assets?.['game-select-icon-hover']"
         class="mb-4 h-16 w-16"
@@ -91,10 +129,22 @@ const resources = useGameResourceProvider()`]
     }))
   ],
   'components/BenchChampionsMini.vue': [
-    ['v-if="combinedChampions && gameMode"', 'v-if="combinedChampions || lcs.champSelect.currentChampion"'],
-    ['<NDivider vertical />', '<NDivider v-if="combinedChampions" vertical />'],
+    ['<NCard size="small" v-if="combinedChampions && gameMode">', '<NCard class="mini-bench-card" size="small" v-if="combinedChampions || lcs.champSelect.currentChampion">'],
+    ['<div class="flex items-center justify-center">\n      <div class="flex flex-col items-center gap-1">', `<div class="mini-bench-layout">
+      <div class="mini-bench-header">
+        <h2 class="mini-section-title">
+          {{ combinedChampions ? (chinese ? '备战席' : 'Bench') : (chinese ? '当前英雄' : 'Current champion') }}
+        </h2>
+        <div class="mini-current">
+          <span v-if="lcs.champSelect.currentChampion" class="mini-current-name truncate">
+            {{ lcs.gameData.championName(lcs.champSelect.currentChampion) }}
+          </span>`],
+    ['<!-- 新版大乱斗将不再有 Reroll 机制 -->\n        <div class="flex gap-1">', '<div class="mini-rerolls">'],
+    ['      <NDivider vertical />', '      </div>'],
+    ["import { NButton, NCard, NDivider, NIcon, NTooltip, useMessage } from 'naive-ui'", "import { NButton, NCard, NIcon, NTooltip, useMessage } from 'naive-ui'"],
+    ['v-for="_i of Math.max(10 - combinedChampions.length, 0)"\n          class="size-8 rounded-sm', 'v-for="_i of Math.max(10 - combinedChampions.length, 0)"\n          aria-hidden="true"\n          class="mini-empty-slot size-8 rounded-sm'],
     [scopedClient[0], `import { useNativeAuxClient, useNativeAuxActivity, useNativeAramBalance } from '${MINI_ACTIVITY_MODULE}'`],
-    ['const lcs = useLeagueClientStore()', 'const lcs = useNativeAuxClient()\nconst { view, pending, selectionBlocked, run } = useNativeAuxActivity()\nconst cardBlocked = computed(() => lcs.champSelect.currentChampion ? selectionBlocked.value : view.value?.firstPickActionId == null)\nuseNativeAramBalance()'],
+    ['const lcs = useLeagueClientStore()', 'const lcs = useNativeAuxClient()\nconst { view, chinese, pending, selectionBlocked, run } = useNativeAuxActivity()\nconst cardBlocked = computed(() => lcs.champSelect.currentChampion ? selectionBlocked.value : view.value?.firstPickActionId == null)\nuseNativeAramBalance()'],
     ["import { LeagueClientRenderer } from '@renderer-shared/shards/league-client'\n", ''],
     ['const lc = useInstance(LeagueClientRenderer)\n', ''],
     ['class="size-9 cursor-default rounded-full', 'class="current-champion size-9 cursor-default rounded-full'],
@@ -171,6 +221,7 @@ const rerollBlocked = computed(() =>
     ['const lcs = useLeagueClientStore()', 'const lcs = useNativeAuxClient()']
   ],
   'components/LoungeOperations.vue': [
+    ['<NCard size="small">', '<NCard class="mini-room-operations" size="small">'],
     scopedClient,
     ['const lcs = useLeagueClientStore()', 'const lcs = useNativeAuxClient()\nconst { pending, withFeedback } = useNativeAuxActivity()'],
     ...Object.entries({
@@ -185,6 +236,12 @@ const rerollBlocked = computed(() =>
     ])
   ],
   'components/ChampSelectOperations.vue': [
+    ['<NCard v-if="!isCustomGame" size="small">', '<NCard v-if="!isCustomGame" class="mini-select-operations" size="small">'],
+    ...['dodge', 'temporarilyDisabled'].map(action => {
+      const row = '    <div class="flex h-6 items-center not-last:mb-0.5" v-if="!isCustomGame">'
+      const label = '\n      <span class="flex-1 text-xs text-black/70 dark:text-white/70">{{\n        t(\'auxWindow.champSelect.operations.' + action + '.label\')'
+      return [row + label, row.replace('class="flex', 'class="mini-option flex') + label]
+    }),
     ['@positive-click="dodgeLoop"', `@positive-click="() => run('leaveGame')"`],
     [':disabled="isLoopingDodge"\n        :negative-text', ':disabled="pending || selectionBlocked"\n        :negative-text'],
     [':disabled="isLoopingDodge">', ':disabled="pending || selectionBlocked" data-action="leave-game">'],
