@@ -57,7 +57,7 @@
 
 ## 安装与升级
 
-1. 从 [最新正式版](https://github.com/INEEDBUG/HKsLGT/releases/latest) 的 **Assets** 下载 `MaxGameStudioLeague_*_x64-setup.exe`。文件名沿用旧版，安装的是独立的 HKsLGT 工具箱。遇到 Windows 拦截请先看[智能应用控制](#智能应用控制)。
+1. 在 [最新正式版](https://github.com/INEEDBUG/HKsLGT/releases/latest) 的 **Assets** 中，下载唯一的 `.exe` 安装包。文件名沿用旧版，安装的是独立的 HKsLGT 工具箱。遇到 Windows 拦截请先看[智能应用控制](#智能应用控制)。
 2. 退出旧工具箱，用原来的 Windows 账号双击安装包。**覆盖升级无需先卸载**，保留安装器识别出的程序目录和数据目录即可。首次安装请选空的程序目录，数据另放。
 3. 打开工具箱并登录英雄联盟。总览显示「英雄联盟客户端已连接」后，就可以查战绩和玩家资料了。
 
@@ -85,16 +85,12 @@
 
 ### 智能应用控制
 
-当前安装包没有 Windows 可信发布者签名。应用内更新会核对产品、版本、来源、文件名、SHA-256 和 Tauri 更新签名。Windows 会单独判断发布者是否可信。
+工具箱会自动校验应用内下载的安装包和更新签名。当前安装包没有 Windows 可信发布者签名，Windows 仍可能拦截安装。
 
 <details>
-<summary><strong>如何核对安装包和处理 Windows 拦截？</strong></summary>
+<summary><strong>安装时遇到 Windows 拦截怎么办？</strong></summary>
 
-请确认文件来自[本仓库的 Releases](https://github.com/INEEDBUG/HKsLGT/releases)，下载同名 `.sha256` 文件。在下载目录打开 PowerShell，核对下方命令输出的哈希值与校验文件第一列是否一致。**如不一致，请勿运行。**
-
-```powershell
-Get-FileHash -Algorithm SHA256 -Path '.\MaxGameStudioLeague_*_x64-setup.exe'
-```
+请先确认安装包来自[本仓库的 Releases](https://github.com/INEEDBUG/HKsLGT/releases)。如果来源不明，请勿运行。
 
 按 <kbd>Win</kbd> + <kbd>R</kbd>，输入 `winver` 查看版本。[Windows 11 22H2 起提供智能应用控制](https://learn.microsoft.com/zh-cn/windows/security/application-security/application-control/app-control-for-business/appcontrol)，启用状态因设备而异。
 
