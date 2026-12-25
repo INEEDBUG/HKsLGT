@@ -10,7 +10,8 @@ param(
   [string]$BaselineInstaller,
   [Alias('SameVersionBaseline')][string]$PriorCandidateInstaller,
   [ValidateSet('currentuser','allusers')][string]$InstallScope = 'currentuser',
-  [switch]$UserToMachine
+  [switch]$UserToMachine,
+  [switch]$ElevatedUserToMachine
 )
 
 $ErrorActionPreference = 'Stop'
@@ -18,12 +19,19 @@ $PSNativeCommandUseErrorActionPreference = $true
 if (!$IsWindows -or ![Environment]::Is64BitProcess -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
   throw 'League overlay verification requires 64-bit PowerShell on an ephemeral GitHub-hosted Windows runner.'
 }
-if ($UserToMachine -and ($InstallScope -ne 'allusers' -or $PriorCandidateInstaller)) {
+$crossScope = $UserToMachine -or $ElevatedUserToMachine
+if ($UserToMachine -and $ElevatedUserToMachine) { throw 'Select one cross-scope test.' }
+if ($crossScope -and ($InstallScope -ne 'allusers' -or $PriorCandidateInstaller)) {
   throw 'Use a fresh per-user predecessor for cross-scope verification.'
 }
 if ($InstallScope -eq 'allusers') {
   $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
-  if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+  $elevated = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+  if ($UserToMachine) {
+    if ($elevated -or ![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) {
+      throw 'User-to-machine retirement verification requires an unelevated interactive session with the installer UAC handoff.'
+    }
+  } elseif (!$elevated) {
     throw 'Machine-scope verification requires an elevated runner.'
   }
 }
@@ -62,6 +70,15 @@ function Find-ToolboxLinks([string]$Target, [string[]]$SpecialFolders) {
     if ($folder -and (Test-Path -LiteralPath $folder -PathType Container)) {
       Get-ChildItem -LiteralPath $folder -Filter '*.lnk' -File -Recurse |
         Where-Object { (Get-MgsShortcutTarget $_.FullName) -ieq $Target }
+    }
+  }
+}
+
+function Assert-PerUserPredecessorPreserved {
+  Assert-Install $BaselineVersion 'HKCU:' $oldProgram
+  foreach ($file in $previousUserFiles) {
+    if ((Get-FileHash -LiteralPath $file.Path).Hash -ine $file.Hash) {
+      throw 'The pre-elevated machine operation modified a per-user program file or shortcut.'
     }
   }
 }
@@ -132,19 +149,24 @@ if ($BaselineRepository -eq 'HKsLGT' -and (Get-Item -LiteralPath $baseline).Vers
 }
 
 $installArgs = "/S /$InstallScope /D=$program"
-if ($UserToMachine) {
+if ($crossScope) {
   . (Join-Path $PSScriptRoot '../league-standalone/shortcut-target.ps1')
   $oldProgram = Join-Path $scratch 'PerUserProgram'
   $oldExecutable = Join-Path $oldProgram 'MaxGameStudioLeagueToolbox.exe'
   $oldUninstaller = Join-Path $oldProgram 'Uninstall MaxGameStudioLeagueToolbox.exe'
   Run-Installer $baseline "/S /currentuser /D=$oldProgram"
   Assert-Install $baselineVersion 'HKCU:' $oldProgram
-  if (!(Find-ToolboxLinks $oldExecutable @('Programs'))) { throw 'The per-user baseline has no Start Menu shortcut.' }
+  $oldStartMenuLinks = @(Find-ToolboxLinks $oldExecutable @('Programs'))
+  if (!$oldStartMenuLinks.Count) { throw 'The per-user baseline has no Start Menu shortcut.' }
+  if ($ElevatedUserToMachine) {
+    $oldDesktopLinks = @(Find-ToolboxLinks $oldExecutable @('DesktopDirectory'))
+    $previousUserFiles = Get-FileHash -LiteralPath (@($oldExecutable, $oldUninstaller) + @($oldStartMenuLinks.FullName) + @($oldDesktopLinks.FullName) | Where-Object { $_ })
+  }
 } else {
   Run-Installer $baseline $installArgs
   Assert-Install $baselineVersion
 }
-$baselineProgram = if ($UserToMachine) { $oldProgram } else { $program }
+$baselineProgram = if ($crossScope) { $oldProgram } else { $program }
 if ($BaselineRepository -eq 'MaxGameStudio' -and !(Test-Path -LiteralPath (Join-Path $baselineProgram 'resources/app.asar') -PathType Leaf)) {
   throw 'The old Electron installation was incomplete.'
 }
@@ -171,26 +193,42 @@ with sqlite3.connect(sys.argv[1]) as db:
 python -c $seed $database
 Assert-Profile
 
-function Test-CandidateOverlay([string]$FromVersion) {
-  $dbHash = (Get-FileHash -LiteralPath $database).Hash
-  $upgradeArgs = if ($InstallScope -eq 'allusers' -and !$UserToMachine) { '/S /allusers' } else { $installArgs }
-  Run-Installer $installer $upgradeArgs
+function Assert-CandidateOverlay([string]$ExpectedDbHash) {
   Assert-Install $Version
-  if ((Get-FileHash -LiteralPath $database).Hash -ine $dbHash) { throw 'The installer changed the existing SQLite database.' }
+  if ((Get-FileHash -LiteralPath $database).Hash -ine $ExpectedDbHash) { throw 'The installer changed the existing SQLite database.' }
   Assert-Profile
   if ((Get-Item -LiteralPath $executable).VersionInfo.ProductVersion -cne $Version -or
       (Get-FileHash -LiteralPath $executable).Hash -ine $ExecutableSha256 -or
       (Test-Path -LiteralPath (Join-Path $program 'resources/app.asar'))) {
     throw 'The new binary did not match, or the old Electron payload was left behind.'
   }
-  $otherHive = if ($InstallScope -eq 'allusers') { 'CurrentUser' } else { 'LocalMachine' }
-  if (Test-ToolboxRegistration $otherHive) { throw 'A toolbox registration remains in the previous or unexpected scope.' }
+  if ($ElevatedUserToMachine) {
+    Assert-PerUserPredecessorPreserved
+  } else {
+    $otherHive = if ($InstallScope -eq 'allusers') { 'CurrentUser' } else { 'LocalMachine' }
+    if (Test-ToolboxRegistration $otherHive) { throw 'A toolbox registration remains in the previous or unexpected scope.' }
+  }
   if ($UserToMachine) {
     if ((Test-Path -LiteralPath $oldExecutable) -or (Test-Path -LiteralPath $oldUninstaller) -or
         (Find-ToolboxLinks $oldExecutable @('DesktopDirectory','Programs','CommonDesktopDirectory','CommonPrograms'))) {
       throw 'Per-user toolbox executables or shortcuts remain after moving to machine scope.'
     }
-    if (!(Find-ToolboxLinks $executable @('CommonPrograms'))) { throw 'The machine installation has no shared Start Menu shortcut.' }
+  }
+  if ($crossScope -and !(Find-ToolboxLinks $executable @('CommonPrograms'))) {
+    throw 'The machine installation has no shared Start Menu shortcut.'
+  }
+}
+
+function Test-CandidateOverlay([string]$FromVersion) {
+  $dbHash = (Get-FileHash -LiteralPath $database).Hash
+  $upgradeArgs = if ($InstallScope -eq 'allusers') { '/S /allusers' } else { $installArgs }
+  Run-Installer $installer $upgradeArgs
+  Assert-CandidateOverlay $dbHash
+  if ($ElevatedUserToMachine) {
+    Run-Installer $installer $upgradeArgs
+    Assert-CandidateOverlay $dbHash
+    Write-Host 'HKSLGT_ELEVATED_USER_TO_MACHINE: repeated machine installation preserved the per-user registration, executables, shortcuts and data.'
+  } elseif ($UserToMachine) {
     Write-Host 'HKSLGT_USER_TO_MACHINE: per-user registration, executables and links removed; shared Start Menu shortcut verified.'
   }
 
@@ -239,8 +277,15 @@ function Test-CandidateOverlay([string]$FromVersion) {
   }
   Run-Installer $uninstaller "/S /$InstallScope"
   Assert-Profile
-  if ((Test-ToolboxRegistration CurrentUser) -or (Test-ToolboxRegistration LocalMachine) -or (Test-Path -LiteralPath $executable)) {
+  if ((Test-ToolboxRegistration LocalMachine) -or (Test-Path -LiteralPath $executable) -or
+      ($crossScope -and (Find-ToolboxLinks $executable @('CommonDesktopDirectory','CommonPrograms')))) {
     throw 'Uninstall did not remove the upgraded program and registration.'
+  }
+  if ($ElevatedUserToMachine) {
+    Assert-PerUserPredecessorPreserved
+    Write-Host 'HKSLGT_ELEVATED_USER_TO_MACHINE: only the machine installation was removed.'
+  } elseif (Test-ToolboxRegistration CurrentUser) {
+    throw 'A per-user registration remains after uninstalling the verified fixture.'
   }
   Write-Host "HKSLGT_OVERLAY_VERIFIED: $FromVersion -> $Version, scope=$InstallScope, registered program location, custom data path, settings and SQLite data preserved, startup and uninstall verified."
 }

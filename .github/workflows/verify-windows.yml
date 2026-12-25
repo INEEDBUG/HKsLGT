@@ -86,12 +86,6 @@ jobs:
         shell: pwsh
         run: |
           $buildOptions = @{ VerifyCompanionWindows = $true }
-          if (Test-Path -LiteralPath './packaging/windows/beta-baseline.json') {
-            $baseline = Get-Content -LiteralPath './packaging/windows/beta-baseline.json' -Raw | ConvertFrom-Json
-            $catalog = Join-Path $env:RUNNER_TEMP 'hkslgt-predecessor-catalog.json'
-            ./packaging/windows/prepare-beta-baseline.ps1 -Version $baseline.version -InstallerSha256 $baseline.installerSha256 -CatalogPath $catalog
-            $buildOptions.PredecessorCatalog = $catalog
-          }
           ./packaging/windows/build-windows.ps1 -Version $env:LEAGUE_VERSION -SourceDir (Join-Path $env:RUNNER_TEMP 'akari-source') -OutputDir (Join-Path $env:RUNNER_TEMP 'hkslgt-out') @buildOptions
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -159,7 +153,7 @@ jobs:
         with:
           name: HKsLGT-1.0.0-windows-x64
           path: ${{ runner.temp }}/hkslgt-stable
-      - name: Verify exact 1.0.0 all-users upgrade from ${{ matrix.origin }}
+      - name: Verify exact 1.0.0 pre-elevated all-users upgrade from ${{ matrix.origin }}
         shell: pwsh
         env:
           BASELINE_SCOPE: ${{ matrix.origin }}
@@ -179,7 +173,7 @@ jobs:
           $options = @{
             Installer = $installer; Version = $proof.version; ExecutableSha256 = $proof.executableSha256
             BaselineRepository = 'HKsLGT'; BaselineVersion = $baseline.version; BaselineSha256 = $baseline.installerSha256
-            InstallScope = 'allusers'; UserToMachine = ($env:BASELINE_SCOPE -eq 'currentuser')
+            InstallScope = 'allusers'; ElevatedUserToMachine = ($env:BASELINE_SCOPE -eq 'currentuser')
           }
           ./packaging/windows/tests/verify-hkslgt-overlay.ps1 @options
           Write-Host "Verified $digest from $env:BASELINE_SCOPE to allusers"

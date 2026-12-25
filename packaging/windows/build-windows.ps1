@@ -44,6 +44,8 @@ $known = [ordered]@{
   'trusted-1.0.0-beta.19.json' = '15c88c593a44207f3e4e3e5c80421c62a7fb71d4b184e37340f1f0a9bfec1a13'
   # Exact native inventory from the beta.18 candidate delivered from run 46030344287.
   'trusted-1.0.0-beta.18.json' = 'ca932a4f841a8c68f9a0f4757921596904c63f9bb13c56008580e6530dbdd7b8'
+  # Pin the released beta.17 inventory even after the live test baseline moves.
+  'trusted-1.0.0-beta.17.json' = '97e7eda4366823d93e0a2cd5ffce97ddde179eeb51c2bc180a32768c8ad600de'
   'trusted-1.0.0-beta.13.json' = '3f46a024b631c0b615fe7ea2610818e512892cfbfa94168e92cf7287286e3ac1'
   'trusted-1.0.0-beta.14.json' = '68304581334ce96a441d6140e13cfec18ea32f878660d76fdd12d4a2afa1c923'
   'trusted-1.0.0-beta.15.json' = 'df7e870ab9de3ebb6f03b78d7ec524883cebd6ffb676127b224c98b7df7976b0'
@@ -118,7 +120,8 @@ try {
     cargo test @desktopCargoArgs $companionTest -- --ignored --exact --nocapture
     # The full match flow reuses the room window. Exercise its first creation during a history read as well.
     $scenarios = [ordered]@{
-      HKSLGT_HISTORY_ONLY = '1'
+      # A second cold run also covers the intermittent room-open timing regression.
+      HKSLGT_HISTORY_ONLY = @('1', '1')
       HKSLGT_HISTORY_CDN_ONLY = '1'
       HKSLGT_CONSECUTIVE_KIWI_ONLY = '1'
       HKSLGT_PARTIAL_KIWI_ONLY = '1'

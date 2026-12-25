@@ -27,18 +27,27 @@ $hash = (Get-FileHash -LiteralPath $package.FullName).Hash.ToLowerInvariant()
 if ($hash -ine $InstallerSha256 -or !$signature -or (Test-Path -LiteralPath $output)) {
   throw 'Check the accepted SHA-256, signature and unused output path.'
 }
-$oldInstaller = $env:MGS_LEAGUE_SIGNED_UPDATE_INSTALLER
-$oldVersion = $env:MGS_LEAGUE_SIGNED_UPDATE_VERSION
+# Release test executables can use the Windows GUI subsystem. A bare invocation
+# may return before the test exits. Capture stdout and wait on this exact child.
+$info = [Diagnostics.ProcessStartInfo]::new($verifier)
+$info.UseShellExecute = $false
+$info.CreateNoWindow = $true
+$info.RedirectStandardOutput = $true
+$info.Environment['MGS_LEAGUE_SIGNED_UPDATE_INSTALLER'] = $package.FullName
+$info.Environment['MGS_LEAGUE_SIGNED_UPDATE_VERSION'] = $version
+foreach ($arg in 'signed_release_installer_matches_embedded_league_key', '--ignored', '--test-threads=1') {
+  $info.ArgumentList.Add($arg)
+}
+$process = [Diagnostics.Process]::Start($info)
 try {
-  $env:MGS_LEAGUE_SIGNED_UPDATE_INSTALLER = $package.FullName
-  $env:MGS_LEAGUE_SIGNED_UPDATE_VERSION = $version
-  $results = & $verifier 'signed_release_installer_matches_embedded_league_key' --ignored --test-threads=1
-  if ($LASTEXITCODE -ne 0 -or !($results -match '^test result: ok\. 1 passed; 0 failed;')) {
+  $results = $process.StandardOutput.ReadToEnd()
+  $process.WaitForExit()
+  if ($process.ExitCode -ne 0 -or $results -notmatch '(?m)^test result: ok\. 1 passed; 0 failed;' -or
+      $results -notmatch 'signed_release_installer_matches_embedded_league_key \.\.\. ok') {
     throw 'The desktop updater did not verify exactly one signed installer.'
   }
 } finally {
-  $env:MGS_LEAGUE_SIGNED_UPDATE_INSTALLER = $oldInstaller
-  $env:MGS_LEAGUE_SIGNED_UPDATE_VERSION = $oldVersion
+  $process.Dispose()
 }
 if ((Get-FileHash -LiteralPath $package.FullName).Hash -ine $hash -or
     (Get-Content -LiteralPath $signaturePath -Raw).Trim() -cne $signature) {

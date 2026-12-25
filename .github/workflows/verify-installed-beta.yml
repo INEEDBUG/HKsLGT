@@ -17,7 +17,7 @@ on:
         default: currentuser
         options: [currentuser, allusers]
       user_to_machine:
-        description: Upgrade a per-user baseline to a machine-wide installation
+        description: Install machine-wide from an elevated session and verify the original user profile and installation
         type: boolean
         default: false
       predecessor_run:
@@ -90,7 +90,6 @@ jobs:
             $baselineOptions = @{ BaselineRepository='HKsLGT'; BaselineInstaller=$prior[0].FullName; BaselineVersion=$prior[0].VersionInfo.ProductVersion; BaselineSha256=$env:PREDECESSOR_SHA256 }
           } elseif (Test-Path -LiteralPath './packaging/windows/beta-baseline.json') {
             $baseline = Get-Content -LiteralPath './packaging/windows/beta-baseline.json' -Raw | ConvertFrom-Json
-            ./packaging/windows/prepare-beta-baseline.ps1 -Version $baseline.version -InstallerSha256 $baseline.installerSha256 -CatalogPath (Join-Path $env:RUNNER_TEMP 'hkslgt-predecessor-catalog.json')
             $baselineOptions = @{ BaselineRepository='HKsLGT'; BaselineVersion=$baseline.version; BaselineSha256=$baseline.installerSha256 }
           }
-          ./packaging/windows/tests/verify-hkslgt-overlay.ps1 -Installer $installer -Version $env:LEAGUE_VERSION -ExecutableSha256 $proof.executableSha256 -InstallScope $env:INSTALL_SCOPE -UserToMachine:($env:USER_TO_MACHINE -eq 'true') @baselineOptions
+          ./packaging/windows/tests/verify-hkslgt-overlay.ps1 -Installer $installer -Version $env:LEAGUE_VERSION -ExecutableSha256 $proof.executableSha256 -InstallScope $env:INSTALL_SCOPE -ElevatedUserToMachine:($env:USER_TO_MACHINE -eq 'true') @baselineOptions
