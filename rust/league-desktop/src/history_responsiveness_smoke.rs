@@ -634,15 +634,7 @@ async fn page_bool(
     script: impl Into<Cow<'static, str>>,
     label: &'static str,
 ) -> bool {
-    page_bool_within(window, script, label, BUDGET).await
-}
-
-async fn page_bool_within(
-    window: &WebviewWindow,
-    script: impl Into<Cow<'static, str>>,
-    label: &'static str,
-    budget: Duration,
-) -> bool {
+    let budget = BUDGET;
     tokio::time::timeout(budget, page_result(window, script))
         .await
         .unwrap_or_else(|_| panic!("HKSLGT_HISTORY_RENDERER_HUNG: {label} exceeded {budget:?}"))
@@ -667,26 +659,24 @@ async fn page_result<T: serde::de::DeserializeOwned>(
     serde_json::from_str(&raw).expect("main WebView2 returned the expected JSON type")
 }
 
-const COLLAPSED: &str =
-    "document.querySelector('.app-sidebar')?.classList.contains('collapsed') === true";
-const PRESS_SIDEBAR: &str = "(() => { const el = document.querySelector('.app-sidebar__expand-line'); if (!el) return false; el.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0})); return true })()";
-
-const ARM_ROOM_CLICK: &str = r#"(budget, marker) => {
+const ARM_SIDEBAR: &str = r#"function arm(budget, marker, delay = 100) {
+    const route = delay ? 'player-tabs' : location.hash;
     const sidebar = document.querySelector('.app-sidebar');
     const control = sidebar?.querySelector('.app-sidebar__expand-line');
-    if (!control || !location.hash.includes('player-tabs') || window.__hkslgtRoomClick) return false;
+    if (!control || !location.hash.includes(route) || window.__hkslgtRoomClick) return false;
     const before = sidebar.classList.contains('collapsed');
     const armed = performance.now();
     const pulse = window.__hkslgtRoomClick = {
-        before, armed, due: armed + 100, armedWall: Date.now(),
+        before, armed, due: armed + delay, armedWall: Date.now(),
         fired: null, firedWall: null, changed: null, changedWall: null, after: null, error: null
     };
     const report = () => {
         clearTimeout(deadline);
         observer.disconnect();
+        delete window.__hkslgtRoomClick;
         document.title = marker + JSON.stringify({...pulse, sampled: performance.now()});
     };
-    const deadline = setTimeout(report, 100 + budget);
+    const deadline = setTimeout(report, delay + budget);
     const observer = new MutationObserver(() => {
         const collapsed = sidebar.classList.contains('collapsed');
         if (pulse.fired !== null && collapsed !== before) {
@@ -694,11 +684,14 @@ const ARM_ROOM_CLICK: &str = r#"(budget, marker) => {
             pulse.changedWall = Date.now();
             pulse.after = collapsed;
             report();
+            // The second mouse event must not have to wait for a round-trip through
+            // the new WebView's native startup before it reaches the existing page.
+            if (delay === 100) arm(budget, marker, 50);
         }
     });
     observer.observe(sidebar, {attributes: true, attributeFilter: ['class']});
     setTimeout(() => {
-        if (!control.isConnected || !location.hash.includes('player-tabs') || sidebar.classList.contains('collapsed') !== before) {
+        if (!control.isConnected || !location.hash.includes(route) || sidebar.classList.contains('collapsed') !== before) {
             pulse.error = 'the real history sidebar changed before its scheduled input';
             report();
             return;
@@ -706,7 +699,7 @@ const ARM_ROOM_CLICK: &str = r#"(budget, marker) => {
         pulse.fired = performance.now();
         pulse.firedWall = Date.now();
         control.dispatchEvent(new MouseEvent('mousedown', {bubbles:true, button:0}));
-    }, 100);
+    }, delay);
     return true;
 }"#;
 
@@ -734,13 +727,14 @@ fn wall_millis() -> u64 {
 }
 
 async fn measured_room_click(
-    report: tokio::sync::oneshot::Receiver<String>,
+    report: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
     before: bool,
     open_wall: u64,
     cold: bool,
+    follow_up: bool,
 ) -> u64 {
     let read_started = Instant::now();
-    let report = tokio::time::timeout(Duration::from_secs(8), report)
+    let report = tokio::time::timeout(Duration::from_secs(8), report.recv())
         .await
         .expect("HKSLGT_HISTORY_ROOM_INPUT_COLLECTION: fixture main WebView2 did not publish a browser measurement within 8s")
         .expect("fixture main WebView2 closed before publishing the room input measurement");
@@ -767,8 +761,13 @@ async fn measured_room_click(
         Some(!before),
         "Vue must toggle the original sidebar class"
     );
+    let armed = pulse.armed_wall as u64;
     assert!(
-        pulse.armed_wall <= open_wall as f64 && open_wall <= fired_wall,
+        (if follow_up {
+            armed >= open_wall
+        } else {
+            armed <= open_wall
+        }) && open_wall <= fired_wall,
         "test timer outside the real open: armed={} open={open_wall} fired={fired_wall}",
         pulse.armed_wall
     );
@@ -1043,44 +1042,49 @@ async fn click_ready_refresh(main: &WebviewWindow, label: &'static str) {
     }
 }
 
-async fn click_sidebar(
-    main: &WebviewWindow,
-    expected: bool,
-    budget: Duration,
-    label: &'static str,
-) -> Duration {
-    let started = Instant::now();
-    assert!(
-        page_bool_within(main, PRESS_SIDEBAR, label, budget).await,
-        "stock sidebar control missing"
-    );
-    let dispatched = started.elapsed();
-    assert_eq!(
-        page_bool_within(
-            main,
-            COLLAPSED,
-            label,
-            budget.saturating_sub(started.elapsed())
-        )
-        .await,
-        expected,
-        "sidebar did not handle its input"
-    );
-    let elapsed = started.elapsed();
-    if elapsed > BUDGET {
-        println!("HKSLGT_HISTORY_SLOW_INPUT: {label}, click dispatch={dispatched:?}, following Vue readback={:?}", elapsed - dispatched);
-    }
-    elapsed
+struct Sidebar {
+    click: String,
+    reports: tokio::sync::mpsc::UnboundedReceiver<String>,
 }
 
-async fn input_round_trip(main: &WebviewWindow, label: &'static str) {
-    let started = Instant::now();
-    println!("HKSLGT_HISTORY_UI_INPUT: {label}");
-    let previous = page_bool(main, COLLAPSED, "read sidebar").await;
-    for expected in [!previous, previous] {
-        click_sidebar(main, expected, BUDGET, label).await;
+impl Sidebar {
+    async fn click(&mut self, main: &WebviewWindow, label: &str) -> (bool, Duration) {
+        // The 1.5 s input budget includes dispatch to the WebView, the event and Vue.
+        // Waiting for a second ExecuteScript reply is not part of a user's click.
+        let start = wall_millis();
+        let report = tokio::time::timeout(Duration::from_secs(8), async {
+            main.eval(self.click.as_str())
+                .expect("schedule sidebar input");
+            self.reports.recv().await.expect("sidebar WebView closed")
+        })
+        .await
+        .unwrap_or_else(|_| panic!("HKSLGT_HISTORY_INPUT_COLLECTION: {label} missing after 8s"));
+        let pulse: RoomClick = serde_json::from_str(&report).expect("sidebar measurement");
+        assert_eq!(pulse.error, None, "{label}");
+        assert_eq!(
+            pulse.after,
+            Some(!pulse.before),
+            "{label}: sidebar must toggle"
+        );
+        let changed = pulse.changed_wall.expect("Vue did not respond") as u64;
+        let elapsed = Duration::from_millis(changed.checked_sub(start).expect("stale click"));
+        println!(
+            "HKSLGT_HISTORY_SIDEBAR: {label}, response={elapsed:?}, receiptLagMs={}",
+            wall_millis().saturating_sub(changed)
+        );
+        assert!(
+            elapsed <= BUDGET,
+            "HKSLGT_HISTORY_RENDERER_HUNG: {label} took {elapsed:?}"
+        );
+        (!pulse.before, elapsed)
     }
-    println!("HKSLGT_HISTORY_UI_ACK: {label} in {:?}", started.elapsed());
+
+    async fn round_trip(&mut self, main: &WebviewWindow, label: &str) -> bool {
+        let (first, _) = self.click(main, label).await;
+        let (restored, _) = self.click(main, label).await;
+        assert_ne!(first, restored, "{label}: both clicks must take effect");
+        restored
+    }
 }
 
 #[derive(Default)]
@@ -1392,10 +1396,11 @@ pub(super) async fn check(app: &AppHandle) {
     let client =
         Arc::new(LocalClient::fixture_at(server.port).expect("owned HN1 fixture listener"));
     let marker = format!("HKSLGT_HISTORY_ROOM_CLICK_{}:", wall_millis());
-    let arm_room_click = format!("({ARM_ROOM_CLICK})({}, {marker:?})", BUDGET.as_millis());
-    let (room_report_sender, room_report) = tokio::sync::oneshot::channel();
-    let room_report_sender = Mutex::new(Some(room_report_sender));
-    // Publish once from the fixture renderer. ExecuteScript polling can wait seconds to
+    let arm_room_click = format!("({ARM_SIDEBAR})({}, {marker:?})", BUDGET.as_millis());
+    let click = format!("({ARM_SIDEBAR})({}, {marker:?}, 0)", BUDGET.as_millis());
+    let (sender, reports) = tokio::sync::mpsc::unbounded_channel();
+    let mut sidebar = Sidebar { click, reports };
+    // Publish once per click from the fixture renderer. ExecuteScript polling can wait seconds to
     // collect a result that the sidebar and Vue produced promptly during cold room creation.
     let main = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("main-window.html".into()))
         .data_directory(
@@ -1411,9 +1416,7 @@ pub(super) async fn check(app: &AppHandle) {
                 return;
             }
             if let Some(report) = title.strip_prefix(&marker) {
-                if let Some(sender) = room_report_sender.lock().unwrap().take() {
-                    let _ = sender.send(report.to_owned());
-                }
+                let _ = sender.send(report.to_owned());
             }
         })
         .build()
@@ -1445,7 +1448,7 @@ pub(super) async fn check(app: &AppHandle) {
         0,
         "history must start on actual navigation"
     );
-    input_round_trip(&main, "toolkit before navigation").await;
+    sidebar.round_trip(&main, "toolkit before navigation").await;
     let started = Instant::now();
     let stop = StopWatchdog(Arc::new(AtomicBool::new(false)));
     let stage = Arc::new(Mutex::new("history navigation; aux disabled"));
@@ -1479,7 +1482,9 @@ pub(super) async fn check(app: &AppHandle) {
         page_bool(&main, LOADING, "loading with aux still disabled").await,
         "real history route must still be loading"
     );
-    input_round_trip(&main, "held first HN1 page with aux disabled").await;
+    sidebar
+        .round_trip(&main, "held first HN1 page with aux disabled")
+        .await;
     let first_page_hold = server
         .history
         .release_page()
@@ -1494,8 +1499,9 @@ pub(super) async fn check(app: &AppHandle) {
     .expect("the production renderer did not request any HN1 game data");
     *stage.lock().unwrap() = "first full page game details and image requests; aux disabled";
     println!("HKSLGT_HISTORY_DETAILS_PENDING: at {:?}, game details for the 20-row page are pending with aux disabled", started.elapsed());
-    input_round_trip(&main, "full game data pending with aux disabled").await;
-    let before_open = page_bool(&main, COLLAPSED, "sidebar before the room opens").await;
+    let before_open = sidebar
+        .round_trip(&main, "full game data pending with aux disabled")
+        .await;
     let cold = app.get_webview_window("aux").is_none();
     println!(
         "HKSLGT_HISTORY_AUX_REQUESTED: at {:?} after the standalone page heartbeat; newWindow={cold}, shared WebView2 directory",
@@ -1559,10 +1565,29 @@ pub(super) async fn check(app: &AppHandle) {
         history.release.notify_all();
         check_fixture_hold("first HN1 game detail or timeline", held);
     });
-    let fired_wall = measured_room_click(room_report, before_open, open_wall, cold).await;
-    let following =
-        click_sidebar(&main, before_open, BUDGET, "next input during room opening").await;
-    println!("HKSLGT_HISTORY_AUX_INPUT: newWindow={cold}, nextAck={following:?}");
+    let fired_wall =
+        measured_room_click(&mut sidebar.reports, before_open, open_wall, cold, false).await;
+    // Measure the native automation bridge independently, without making the
+    // second input depend on it. Both actual class changes retain the 1.5 s limit.
+    let sent = wall_millis();
+    let evaluation = async {
+        let received: f64 =
+            tokio::time::timeout(Duration::from_secs(8), page_result(&main, "Date.now()"))
+                .await
+                .expect("room-open script probe did not return");
+        println!(
+            "HKSLGT_HISTORY_EVAL: dispatchMs={} returnMs={}",
+            (received as u64).saturating_sub(sent),
+            wall_millis().saturating_sub(received as u64)
+        );
+    };
+    let following = measured_room_click(&mut sidebar.reports, !before_open, open_wall, cold, true);
+    let (second, _) = futures_util::future::join(following, evaluation).await;
+    assert!(second >= fired_wall, "out-of-order sidebar results");
+    println!(
+        "HKSLGT_HISTORY_AUX_INPUT: newWindow={cold}, secondAfterFirstMs={}",
+        second - fired_wall
+    );
     release.await.unwrap();
     *stage.lock().unwrap() = "first full page rendering alongside room";
     check_renderer(
@@ -1630,7 +1655,9 @@ pub(super) async fn check(app: &AppHandle) {
         println!("HKSLGT_HISTORY_COLD_OVERLAP: nativeReturnAfterOpenMs={} newDocumentLoadedAfterOpenMs={:.1} inputAfterOpenMs={}",
             returned_wall - open_wall, loaded_wall - open_wall as f64, fired_wall - open_wall);
     }
-    input_round_trip(&main, "full history rendered alongside visible room").await;
+    sidebar
+        .round_trip(&main, "full history rendered alongside visible room")
+        .await;
 
     // The second ordinary match has a unique rune style, so another card cannot
     // hide a lost image request. Observe recovery before zoom or any UI refresh.
@@ -1731,7 +1758,9 @@ pub(super) async fn check(app: &AppHandle) {
         || {},
     )
     .await;
-    input_round_trip(&main, "history after HTTP 503 retry").await;
+    sidebar
+        .round_trip(&main, "history after HTTP 503 retry")
+        .await;
     check_renderer(
         &main,
         TEAMMATE_AND_EMPTY_SLOT,
