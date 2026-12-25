@@ -1,0 +1,10 @@
+{
+  "product": "maxgamestudio-league",
+  "channel": "stable",
+  "version": "1.0.0",
+  "tag": "league-v1.0.0",
+  "url": "https://github.com/INEEDBUG/HKsLGT/releases/download/league-v1.0.0/MaxGameStudioLeague_1.0.0_x64-setup.exe",
+  "sha256": "2846f54bdb37899d5c3d02bdadbfb5c0cf0226b2cd9468759877cf1c4f12fdcb",
+  "size": 8051848,
+  "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTHZIdDh1OFpNdjVYcnVienBydUlzK3Vkbm9KTlQ2MEorVkNtUkFNY3lRUmRMWGx1S29FY3FsMTNRdUNCU3FVdHdGTWJmMGUyWmZOSGVxRThhZjZKemVJYW9WUzZmWFFFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MTU4OTkzCWZpbGU6TWF4R2FtZVN0dWRpb0xlYWd1ZV8xLjAuMF94NjQtc2V0dXAuZXhlCnJGRmRQdkUzeWtYMlgxcGUxQ01wL2tsK1JvMGpScW14TDY1cGVhZ0Q4T3YyUzZJVkdKT2dRZG1EWi9LcnE2RzlVdStLMHJERGVhY2FSRWc0VFEvVUNRPT0K"
+}
