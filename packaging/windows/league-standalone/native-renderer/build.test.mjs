@@ -923,16 +923,17 @@ export async function syncAppCommonRendererState(
 `
   const entry = `await syncAppCommonRendererState(this._piniaMobxUtils, this._settingUtils, () =>
       this.getVersion()
-    )`
+    )
+    return this._settingUtils.set(MAIN_SHARD_NAMESPACE, 'theme', s)`
   const source = renderer.transform(fixture, join(shard, 'settings-sync.ts'))?.code ?? fixture
   assert.doesNotMatch(source, /tempAkariSubscriptionInfo|settingUtils|APP_COMMON_RENDERER_NAMESPACE/)
   assert.match(source, /store\.version = await getVersion\(\)/)
   assert.match(source, /await piniaMobxUtils\.sync\(MAIN_SHARD_NAMESPACE, 'state', store\)/)
   assert.match(source, /await piniaMobxUtils\.sync\(MAIN_SHARD_NAMESPACE, 'settings', store\.settings\)/)
-  assert.equal(
-    renderer.transform(entry, join(shard, 'index.ts'))?.code,
-    'await syncAppCommonRendererState(this._piniaMobxUtils, () =>\n      this.getVersion()\n    )'
-  )
+  const output = renderer.transform(entry, join(shard, 'index.ts')).code
+  assert.ok(output.startsWith('await syncAppCommonRendererState(this._piniaMobxUtils, () =>\n      this.getVersion()\n    )'))
+  assert.match(output, /prefers-reduced-motion: reduce/)
+  assert.match(output, /startViewTransition\(async \(\) => \{ await change\(\) \}\)/)
 })
 
 test('later client events take precedence over a delayed initial state', async () => {

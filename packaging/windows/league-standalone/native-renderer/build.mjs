@@ -404,7 +404,13 @@ const invitationPending = ref(false)`],
   ])
   transforms.set(`${appCommon}/index.ts`, [
     ['syncAppCommonRendererState(this._piniaMobxUtils, this._settingUtils,',
-      'syncAppCommonRendererState(this._piniaMobxUtils,']
+      'syncAppCommonRendererState(this._piniaMobxUtils,'],
+    ["return this._settingUtils.set(MAIN_SHARD_NAMESPACE, 'theme', s)",
+      `const change = () => this._settingUtils.set(MAIN_SHARD_NAMESPACE, 'theme', s)
+    if (!document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches ||
+        !document.querySelector('.app-frame')) return change()
+    // Only the explicit theme change is captured, never live match updates.
+    return document.startViewTransition(async () => { await change() }).updateCallbackDone`]
   ])
   const piniaSync = join(sourceRoot, 'src/renderer-shared/shards/pinia-mobx-utils/pinia-state-sync.ts')
   transforms.set(piniaSync.replaceAll('\\', '/'), NATIVE_STATE_TRANSFORMS)

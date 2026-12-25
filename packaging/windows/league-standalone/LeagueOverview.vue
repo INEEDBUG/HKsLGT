@@ -1,6 +1,6 @@
 <template>
   <NScrollbar>
-    <main class="league-overview" :data-scene="scene.id" :class="{ 'reduce-glass': reduce }">
+    <main class="league-overview" :class="{ 'reduce-glass': reduce }">
       <header>
         <h1>{{ english ? 'Overview' : '总览' }}</h1>
         <button class="pill lookup-row" @click="router.push({ name: 'league-lookup' })">
@@ -46,19 +46,9 @@
             </div>
           </NPopover>
         </div>
-        <NPopover trigger="click" placement="bottom-end">
-          <template #trigger>
-            <button class="pill artwork"><Glyph name="photo" />{{ english ? scene.en : scene.zh }}</button>
-          </template>
-          <div class="art-choices">
-            <button v-for="art in scenes" :key="art.id" :aria-pressed="scene.id === art.id" @click="chooseScene(art.id)">
-              {{ english ? art.en : art.zh }} <Glyph v-if="scene.id === art.id" name="ok" />
-            </button>
-            <label>{{ english ? 'Reduce transparency' : '降低透明度' }}
-              <NSwitch size="small" :value="reduce" @update:value="setReduce" />
-            </label>
-          </div>
-        </NPopover>
+        <LeagueArtwork :theme="app.colorTheme" :english="english" :reduce="reduce" @update:reduce="setReduce">
+          <Glyph name="photo" />
+        </LeagueArtwork>
       </section>
 
       <div class="overview-columns">
@@ -149,6 +139,7 @@ import { PiniaMobxUtilsRenderer } from '@renderer-shared/shards/pinia-mobx-utils
 import { NPopover } from 'naive-ui'
 import { h } from 'vue'
 import LeagueRecentMatches from './LeagueRecentMatches.vue'
+import LeagueArtwork from './LeagueArtwork.vue'
 
 const glyphs = {
   "search": "M16.9 16.9 21 21M18.5 10.8a7.7 7.7 0 1 1-15.4 0 7.7 7.7 0 1 1 15.4 0",
@@ -186,32 +177,16 @@ const modeTitle = computed(() => {
   return english.value ? 'ARAM Mayhem' : '海克斯大乱斗'
 })
 const openHistory = () => router.push({ name: 'player-tabs' })
-const scenes = [
-  { id: 'kindred', zh: '灵魂莲华 · 千珏', en: 'Spirit Blossom Kindred' },
-  { id: 'ahri', zh: '灵魂莲华 · 阿狸', en: 'Spirit Blossom Ahri' },
-  { id: 'aurora', zh: '双界灵兔 · 阿萝拉', en: 'Aurora' }
-]
-const choice = ref<string | null>(null)
 const reduce = ref(false)
 try {
-  choice.value = localStorage.getItem('hkslgt.overview.scene')
   reduce.value = localStorage.getItem('hkslgt.overview.reduce') === 'true'
 } catch {
   // A read-only profile still supports in-memory preferences.
 }
-const scene = computed(() => scenes.find(s => s.id === choice.value) ??
-  scenes[app.colorTheme === 'dark' ? 0 : 1])
-function saveAppearance(key: string, value: string) {
-  try { localStorage.setItem('hkslgt.overview.' + key, value) }
-  catch { message.warning(english.value ? 'Applied for this session only.' : '本次生效，未能保存外观。') }
-}
-function chooseScene(id: string) {
-  choice.value = id
-  saveAppearance('scene', id)
-}
 function setReduce(value: boolean) {
   reduce.value = value
-  saveAppearance('reduce', String(value))
+  try { localStorage.setItem('hkslgt.overview.reduce', String(value)) }
+  catch { message.warning(english.value ? 'Applied for this session only.' : '本次生效，未能保存外观。') }
 }
 
 type Launcher = {
@@ -341,19 +316,19 @@ header, .hero-actions, .client-status, .popover-tools, .lineup, .quick-row, .pan
 }
 header { min-height: 52px; gap: 10px; }
 h1 { margin-right: auto; font-size: 25px; font-weight: 720; letter-spacing: -.02em; }
-.league-overview button, .art-choices button {
+.league-overview button, .league-overview :deep(button.artwork) {
   font: inherit; color: inherit; display: inline-flex; align-items: center; justify-content: center;
   cursor: pointer; background: none; gap: 8px; border: 0; padding: 4px; border-radius: 10px;
 }
 button:disabled { opacity: .6; cursor: wait; }
-button.pill {
+button.pill, .league-overview :deep(button.artwork) {
   min-height: 43px; padding-inline: 19px; border-radius: 100px; font-weight: 600;
   background: linear-gradient(135deg,#ffffff14,transparent 50%,#abcaff16),var(--hk-veil);
   box-shadow: inset 1px 1px 1px #fff2, 0 6px 16px #05112f13;
   border: 1px solid var(--hk-edge); backdrop-filter: blur(16px) saturate(1.3);
   transition: background-color .15s, transform .15s;
 }
-button.pill:hover { background-color: var(--hk-surface); }
+button.pill:hover, .league-overview :deep(button.artwork:hover) { background-color: var(--hk-surface); }
 button.pill:active { transform: scale(.97); }
 button.round { width: 43px; padding: 0; }
 button.lookup-row { justify-content: flex-start; width: clamp(155px,15vw,205px); font-size: 13px; }
@@ -378,13 +353,12 @@ button.lookup-row { justify-content: flex-start; width: clamp(155px,15vw,205px);
 button.primary { background: linear-gradient(150deg,#fff,#cad8ed); color: #10213b; border-color: #fffd; }
 :global([data-theme='light'] .league-overview button.primary) { background: linear-gradient(150deg,#2169da,#0550ad); color: white; }
 button.primary:hover { filter: brightness(1.08); }
-button.artwork {
+.league-overview :deep(button.artwork) {
+  max-width: 40%;
   position: absolute; bottom: 20px; right: 0; font-size: 12px; min-height: 32px; padding: 5px 12px;
 }
-button.artwork :deep(svg),footer :deep(svg),.hero-actions button :deep(svg:nth-last-child(1):not(:first-child)) { width: 15px; }
-.art-choices { min-width: 174px; display: grid; gap: 4px; }
-.art-choices :is(button,label) { display: flex; justify-content: space-between; align-items: center; padding: 8px; }
-.art-choices button:hover { background: #8395b529; }
+.league-overview :deep(button.artwork span) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.league-overview :deep(button.artwork svg),footer :deep(svg),.hero-actions button :deep(svg:nth-last-child(1):not(:first-child)) { width: 15px; }
 .overview-columns { display: grid; gap: clamp(15px,1.65vw,26px); grid-template-columns: minmax(320px,4fr) minmax(360px,5fr); }
 .overview-panel {
   border: 1px solid var(--hk-line); border-top-color: var(--hk-edge); border-radius: 26px;
@@ -423,7 +397,7 @@ footer :deep(.league-update) { flex-wrap: wrap; }
 @media (max-width: 965px) {
   .overview-columns { grid-template-columns: minmax(0, 1fr); }
   .hero { padding-bottom: 46px; }
-  button.artwork { bottom: 8px; }
+  .league-overview :deep(button.artwork) { bottom: 8px; max-width: 75%; }
 }
 @media (max-width: 810px) {
   button.lookup-row { width: auto; }

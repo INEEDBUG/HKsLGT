@@ -127,6 +127,19 @@
               linear-gradient(#000 0%,#000 37%,#0006 64%,transparent 85%);
   mask-composite: intersect;
 }
+.app-frame:has([data-scene='custom']) {
+  --hk-art: var(--hk-custom-art);
+  --hk-position: right;
+  --hk-size: 87%;
+}
+/* The root snapshot includes the glass layers and gradients, not just the icon. */
+::view-transition-old(root), ::view-transition-new(root) {
+  animation-duration: 300ms;
+  animation-timing-function: cubic-bezier(.4,0,.2,1);
+}
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(root), ::view-transition-new(root) { animation: none; }
+}
 .app-frame:has([data-scene='kindred']) {
   --hk-art: url('./views/league-overview/backgrounds/Kindred_3.jpg');
   --hk-position: -152%;

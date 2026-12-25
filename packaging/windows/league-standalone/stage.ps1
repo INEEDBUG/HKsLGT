@@ -25,7 +25,7 @@ foreach ($name in @('profile-bootstrap.ts', 'league-profile.ts')) {
 $overviewDir = Join-Path $SourceRoot 'src\renderer\src-main-window\views\league-overview'
 New-Item -ItemType Directory -Path $overviewDir -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'backgrounds') -Destination $overviewDir -Recurse
-foreach ($name in @('LeagueOverview.vue', 'LeagueRecentMatches.vue', 'LeaguePlayerSearch.vue', 'LeagueUpdateButton.vue', 'league-update.ts')) {
+foreach ($name in @('LeagueArtwork.vue', 'skin-art.ts', 'LeagueOverview.vue', 'LeagueRecentMatches.vue', 'LeaguePlayerSearch.vue', 'LeagueUpdateButton.vue', 'league-update.ts')) {
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $overviewDir
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'installer.nsh') -Destination (Join-Path $SourceRoot 'build\mgs-league-installer.nsh')

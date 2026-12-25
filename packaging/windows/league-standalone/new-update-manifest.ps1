@@ -59,4 +59,6 @@ $manifest = [ordered]@{
   sha256=$hash; size=$package.Length; signature=$signature
 }
 $manifest | ConvertTo-Json | Out-File -LiteralPath $output -Encoding utf8NoBOM -NoClobber
-"Verified $version and wrote $feed ($hash)"
+# For both channels, publish only this EXE as the GitHub Release asset.
+# Keep the verification sidecars in the build workspace and the signed feed in updater/.
+"Verified $version and wrote $feed. Only attach $($package.Name) to the GitHub Release."

@@ -153,7 +153,7 @@ const resources = useGameResourceProvider()`]
     ['<div class="grid grid-cols-5 gap-1">', '<div v-if="combinedChampions" class="bench grid grid-cols-5 gap-1">'],
     ['if (!lcs.champSelect.session?.benchEnabled) {',
       'if (!lcs.champSelect.session?.benchEnabled && !lcs.champSelect.session?.benchChampions?.length) {'],
-    ['class="size-8 cursor-pointer rounded-sm', 'class="size-8 rounded-sm'],
+    ['class="size-8 cursor-pointer rounded-sm', 'class="size-8'],
     ['const originalBenchChampions = lcs.champSelect.session.benchChampions || []',
       'const originalBenchChampions = (lcs.champSelect.session.benchChampions || []).filter(c => c.championId !== lcs.champSelect.currentChampion)'],
     ['  if (!championId || !lcs.champSelect.session) {',
@@ -179,7 +179,8 @@ const rerollBlocked = computed(() =>
                     (view?.timerPhase && !canUseBench)`],
     [`              :champion-id="c.championId"
               @click="() => handleBenchSwapOrPick(c.championId)"
-              @click.right="handleBenchSwapOrPick(c.championId, false)"`, `              :champion-id="c.championId"
+              @click.right="handleBenchSwapOrPick(c.championId, false)"`, `              :stretched="false"
+              :champion-id="c.championId"
               :data-champion-id="c.championId"
               :aria-label="lcs.gameData.championName(c.championId)"
               :aria-disabled="!canChooseCard(c.championId)"
