@@ -1,71 +1,115 @@
-<p align="center">
-  <img src="packaging/windows/league-standalone/native-renderer/artwork/toolbox.svg" width="76" height="76" alt="HKsLGT 交叉双剑图标">
-</p>
-
-<h1 align="center">HKsLGT</h1>
-
-<p align="center">英雄联盟海克斯大乱斗工具箱</p>
+<h1 align="center">
+  <img src="docs/images/howling-abyss.svg" width="100%" alt="HKsLGT">
+</h1>
 
 <p align="center">
-  <a href="https://github.com/INEEDBUG/HKsLGT/releases"><strong>下载 Windows 版</strong></a>
-  · <a href="#安装与升级">安装与升级</a>
-  · <a href="#智能应用控制">智能应用控制</a>
-  · <a href="https://github.com/INEEDBUG/HKsLGT/issues">报告问题</a>
+  <strong>英雄联盟 · 海克斯大乱斗工具箱</strong><br>
+  小窗里选英雄，总览里查出装、看战绩。
 </p>
 
-<p align="center"><code>Windows x64</code> · <code>Rust + WebView2</code> · <a href="LICENSE">MITNC-1.0</a></p>
+<p align="center">
+  <a href="https://github.com/INEEDBUG/HKsLGT/releases/latest"><img src="docs/images/download.svg" width="230" alt="下载 Windows x64 正式版"></a>
+  <br>
+  <a href="#安装与升级">安装与升级</a>　·　<a href="CHANGELOG.md">更新日志</a>　·　<a href="https://github.com/INEEDBUG/HKsLGT/issues">问题反馈</a>
+</p>
 
-## 大乱斗里用得到的功能
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.webp">
+    <img src="docs/images/overview-light.webp" width="100%" alt="HKsLGT 总览，展示海克斯大乱斗的己方阵容、常用开关与最近四场战绩">
+  </picture>
+  <br>
+  <sub>示例数据　·　<a href="docs/images/overview-light.webp">浅色 · 阿狸</a>　/　<a href="docs/images/overview-dark.webp">深色 · 千珏</a></sub>
+</p>
 
-| 时机 | 工具箱能做什么 |
-| --- | --- |
-| 开游戏前 | 从总览打开检测到的 TCLS 客户端或 WeGame。登录后可按 Riot ID 查询玩家。 |
-| 大乱斗选人 | 在「自动选择 / 禁用」设置候选与优先顺序，分别控制 OP.GG 和 RESG 的开关。 |
-| 海克斯大乱斗 | 当前英雄有可用数据时，RESG 可显示强化符文与出装。小型辅助面板可单独打开。 |
+## 在小窗里选英雄
 
-在「自动操作 → 自动游戏流程」可设置匹配超时、重新连接、房主转交、房间邀请和阵营提示。在「自动操作 → 其他」可预约邀请好友、设置私聊回复。升级会沿用旧设置，之前开启的自动回复和邀请可能会实际发出消息或邀请。
+<a href="docs/images/mini.webp"><img align="right" width="30%" src="docs/images/mini.webp" alt="选人小窗，五名队员的英雄和召唤师技能排在上方，备战席在下方"></a>
 
-英雄联盟客户端未连接时，战绩、玩家查询和对局数据会等待客户端。OP.GG 和 RESG 的显示取决于游戏阶段与数据可用性。目前仍可看到领取工具和好友工具，这两项功能的 Rust 迁移尚未完成。
+在 **总览 → 常用功能** 打开「小型辅助面板」，进房和选人时小窗就会自动弹出。也可以随时点「选人小窗」手动打开。
+
+**看队友选了谁**<br>
+「我方阵容」里，金框标出你的位置。看英雄头像下方的两个召唤师技能，就知道谁带了雪球。
+
+**选英雄和换人**<br>
+选人时点击可用的候选卡。选定后，想换英雄就点备战席上亮起的头像。能否选择或交换，以客户端当前允许的操作为准。
+
+**优先拿常玩的英雄**<br>
+在「自动选择 / 禁用」里开启自动选择，排好意向英雄的顺序。这局想自己选，就在小窗底部打开「临时取消自动选择/禁用」。
+
+<br clear="right">
+
+## 从排队到下一局
+
+- **进房前**　从总览启动检测到的 TCLS 客户端或 WeGame。登录后可用 Riot ID 搜索玩家，或查看最近四场大乱斗战绩。
+- **匹配时**　打开「自动接受对局」，找到对局后工具箱会代你确认。只想看排队时间的话，单独开启小型辅助面板即可。
+- **选人时**　在「辅助窗口」分别设置 OP.GG 和 RESG。海克斯大乱斗有可用数据时，从「出装推荐」查看当前英雄的强化符文和装备。
+- **结算后**　「自动点赞」和「返回房间」可以分别开启。想复盘上一局，在「最近战绩」点「查看全部」。
+
+<details>
+<summary><strong>更多设置</strong></summary>
+
+- **界面**　在总览右上角切换深浅色。点背景上的皮肤名，可切换千珏、阿狸或阿萝拉，也可以开启「降低透明度」。
+- **房间与匹配**　在「自动操作 → 自动游戏流程」设置匹配超时、重新连接、房主转交、房间邀请和阵营提示。
+- **邀请与回复**　在「自动操作 → 其他」预约邀请好友或设置私聊回复。**升级会沿用原设置。满足条件时，工具箱会按设置发出邀请或回复。**
+
+</details>
 
 ## 安装与升级
 
-1. 从 [GitHub Releases](https://github.com/INEEDBUG/HKsLGT/releases) 下载标注为 Latest 的正式版 `MaxGameStudioLeague_*_x64-setup.exe`。可用 `.sha256` 文件核对下载。
-2. 关闭旧工具箱，打开安装包。「仅为我安装」可自行选择程序目录。「为所有用户安装」会请求管理员权限，程序放在 Program Files。从原账号正常打开安装器，两种范围都可以设置独立的数据目录。
-3. 从旧版升级时，保留安装器识别出的程序和数据目录，直接覆盖即可。自定义目录时，请给程序和数据分别选位置。全新安装的程序目录应为空。
-4. 从总览或平时的入口启动英雄联盟并登录，再打开工具箱需要使用的页面。
+1. 从 [最新正式版](https://github.com/INEEDBUG/HKsLGT/releases/latest) 的 **Assets** 下载 `MaxGameStudioLeague_*_x64-setup.exe`。文件名沿用旧版，安装的是独立的 HKsLGT 工具箱。遇到 Windows 拦截请先看[智能应用控制](#智能应用控制)。
+2. 退出旧工具箱，用原来的 Windows 账号双击安装包。**覆盖升级无需先卸载**，保留安装器识别出的程序目录和数据目录即可。首次安装请选空的程序目录，数据另放。
+3. 打开工具箱并登录英雄联盟。总览显示「英雄联盟客户端已连接」后，就可以查战绩和玩家资料了。
+
+<details>
+<summary><strong>仅为我安装，还是为所有用户安装？</strong></summary>
+
+「仅为我安装」可自选程序目录。「为所有用户安装」会请求管理员权限，将程序装入 Program Files。两种方式都可以单独选择数据目录。即使共用程序，各 Windows 账号的数据仍然分开。
+
+从个人版改为全局版时，请正常双击安装包，等安装器提示再授权。若一开始就用「以管理员身份运行」，安装器会保留旧个人版和快捷方式，并跳过个人数据目录变更。此时请从 Program Files 打开新版，在「关于工具箱」核对版本。
+
+</details>
 
 ### 选择更新通道
 
-- **正式版**只检查正式更新。即使测试版的版本号更高，也不会收到测试版提示。
-- **Beta** 可以升级到正式版。使用 1.0.0-beta.33 或更早的独立版时，在总览检查更新，先安装 beta.34，再检查一次即可升级到 1.0.0。也可以直接下载正式版覆盖安装。
-- **从 MaxGameStudio League 迁移**时，先通过原工具箱的「检查工具箱更新」获取迁移版。HKsLGT 的更新独立于 MaxGameStudio。
-- 切换到「为所有用户安装」会更改程序安装范围，每个 Windows 账号仍然使用自己的数据目录。请从原 Windows 账号双击安装包，再按提示授权。若直接以管理员身份启动安装器，全局版会保留旧个人版和快捷方式，跳过个人数据目录变更。此时请从 Program Files 打开新版，并在「关于」核对版本。
+**正式版只接收正式更新，Beta 用户可以升级到正式版。** 在总览底部点「检查工具箱更新」，下载完成后运行安装包。HKsLGT 独立更新，不需要安装 MaxGameStudio。
 
-应用内下载会核对产品、版本、来源、文件名、SHA-256 和 Tauri 更新签名。这个签名用于验证更新包，Windows 会单独判断发布者是否可信。
+<details>
+<summary><strong>从 Beta 或 MaxGameStudio League 迁移</strong></summary>
+
+- **1.0.0-beta.33 及更早的独立版**可以直接下载正式版覆盖。使用应用内更新时，先装 beta.34，再检查一次更新即可升级到 1.0.0。
+- **MaxGameStudio League** 用户请先从原工具箱点「检查工具箱更新」获取迁移版。
+- 升级后建议先检查自动回复和邀请开关。
+
+</details>
 
 ### 智能应用控制
 
-**先看 Windows 版本。** 按 `Win + R` 输入 `winver`。智能应用控制从 **Windows 11 22H2（内部版本 22621）** 开始提供，是否启用可在 Windows 安全中心查看。版本号相同的设备也可能有不同的开关状态。[微软版本说明](https://learn.microsoft.com/zh-cn/windows/security/application-security/application-control/app-control-for-business/appcontrol)
+当前安装包没有 Windows 可信发布者签名。应用内更新会核对产品、版本、来源、文件名、SHA-256 和 Tauri 更新签名。Windows 会单独判断发布者是否可信。
 
-当前 Windows 安装包没有 Windows 可信发布者签名。如果安装或启动时明确出现「智能应用控制已阻止可能不安全的应用」，请先确认下载来自本仓库的 Releases，并核对 SHA-256。确认要继续试用后，可以在允许重新开启该功能的 Windows 11 版本上操作：
+<details>
+<summary><strong>如何核对安装包和处理 Windows 拦截？</strong></summary>
 
-1. 进入 **Windows 安全中心 → 应用和浏览器控制 → 智能应用控制设置**。
-2. 选择 **关闭**，再打开安装包。此设置作用于整台电脑。
-3. 测试结束后，可在同一页面重新开启。旧版 Windows 关闭后可能需要重置或重装才能恢复，遇到这类提示时请先保留开启状态并更新 Windows。[微软常见问题](https://support.microsoft.com/zh-cn/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions)
-
-如果看到「Windows 已保护你的电脑」，这是 SmartScreen 的提示。智能应用控制关闭后，SmartScreen 仍可能检查从网络下载的文件。[微软 SmartScreen 说明](https://learn.microsoft.com/zh-cn/windows/apps/package-and-deploy/smartscreen-reputation)
-
-在安装包所在文件夹打开 PowerShell，运行下方命令可查看 SHA-256。结果应与同名 `.sha256` 文件的第一列一致。
+请确认文件来自[本仓库的 Releases](https://github.com/INEEDBUG/HKsLGT/releases)，下载同名 `.sha256` 文件。在下载目录打开 PowerShell，核对下方命令输出的哈希值与校验文件第一列是否一致。**如不一致，请勿运行。**
 
 ```powershell
 Get-FileHash -Algorithm SHA256 -Path '.\MaxGameStudioLeague_*_x64-setup.exe'
 ```
 
+按 <kbd>Win</kbd> + <kbd>R</kbd>，输入 `winver` 查看版本。[Windows 11 22H2 起提供智能应用控制](https://learn.microsoft.com/zh-cn/windows/security/application-security/application-control/app-control-for-business/appcontrol)，启用状态因设备而异。
+
+- **「智能应用控制已阻止可能不安全的应用」**　打开「Windows 安全中心 → 应用和浏览器控制 → 智能应用控制设置」查看状态。关闭会降低整台电脑的防护，部分旧系统需要重置或重装才能重新开启。建议保留防护。若已了解风险并确认系统支持重新开启，可在该页选择「关闭」，测试结束后在同一页恢复。详见[微软常见问题](https://support.microsoft.com/zh-cn/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions)。
+- **「Windows 已保护你的电脑」**　这是 [Microsoft Defender SmartScreen](https://learn.microsoft.com/zh-cn/windows/apps/package-and-deploy/smartscreen-reputation) 的提示。它会独立检查从网络下载的文件。
+
+</details>
+
 ## 反馈与开发
 
-[提交 Issue](https://github.com/INEEDBUG/HKsLGT/issues/new) 时，请附工具箱版本、`winver` 显示的版本和复现步骤。安装问题请说明安装范围和目录类型，截图前请遮盖帐号与个人目录。
+**当前限制**　战绩和玩家查询需要连接英雄联盟客户端。领取工具和好友工具尚未完成 Rust 迁移，部分功能暂不可用。
 
-构建使用锁定版本的 [LeagueAkari](https://github.com/LeagueAkari/LeagueAkari) 界面源码和 Rust MSVC 工具链。仓库的 Windows 构建工作流会生成安装包，并在可丢弃的 Windows 环境实测从旧版覆盖升级。
+[提交问题](https://github.com/INEEDBUG/HKsLGT/issues/new) 时，请带上工具箱版本、Windows 版本和复现步骤。选人问题请注明发生在首局、下一局还是有人退出后的重新匹配。安装问题请注明安装范围和目录类型。截图前请遮住玩家账号和个人路径。
+
+桌面端使用 Rust 和 WebView2，界面基于锁定版本的 [LeagueAkari](https://github.com/LeagueAkari/LeagueAkari)。[Windows 构建流程](.github/workflows/verify-windows.yml) 使用 Rust MSVC 工具链生成安装包，并在隔离环境中验证旧版覆盖升级。
 
 ## 许可
 
@@ -73,6 +117,6 @@ HKsLGT 的自有代码、文档及构建和安装脚本采用 [MIT + NO CLAUDE�
 
 LeagueAkari、安装组件、图标、字体等第三方材料保留各自的版权和许可。安装目录中的 `LeagueAkari-MIT.txt` 汇总了本项目许可和第三方声明。本项目由社区独立维护，英雄联盟和相关商标归各自权利人所有。
 
-总览的 [千珏](https://ddragon.leagueoflegends.com/cdn/img/champion/splash/Kindred_3.jpg)、[阿狸](https://ddragon.leagueoflegends.com/cdn/img/champion/splash/Ahri_27.jpg) 和 [阿萝拉](https://ddragon.leagueoflegends.com/cdn/img/champion/splash/Aurora_0.jpg) 背景来自 Riot Games Data Dragon。游戏美术归 Riot Games 所有，不适用本项目自有代码许可。
+总览的 [千珏](https://ddragon.leagueoflegends.com/cdn/img/champion/splash/Kindred_3.jpg)、[阿狸](https://ddragon.leagueoflegends.com/cdn/img/champion/splash/Ahri_27.jpg) 和 [阿萝拉](https://ddragon.leagueoflegends.com/cdn/img/champion/splash/Aurora_0.jpg) 背景来自 Riot Games Data Dragon。截图中的英雄、技能图标及其他游戏美术归 Riot Games 所有，不适用本项目自有代码许可。
 
 HKsLGT isn’t endorsed by Riot Games and doesn’t reflect the views or opinions of Riot Games or anyone officially involved in producing or managing League of Legends. League of Legends and Riot Games are trademarks or registered trademarks of Riot Games, Inc. League of Legends © Riot Games, Inc.

@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1200 216" width="1200" height="216" role="img" aria-labelledby="title desc">
+  <title id="title">HKsLGT</title>
+  <desc id="desc">极光下的冰桥，两座塔楼亮着暖光，金色双剑旁是 HKsLGT 字标。</desc>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#0a122a"/>
+      <stop offset=".64" stop-color="#173961"/>
+      <stop offset="1" stop-color="#4389a1"/>
+    </linearGradient>
+    <radialGradient id="haze">
+      <stop stop-color="#6dfbff" stop-opacity=".45"/>
+      <stop offset="1" stop-color="#53d9ef" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="veil" x1="0" y1="0" x2=".3" y2="1">
+      <stop stop-color="#52ffe7" stop-opacity="0"/>
+      <stop offset="1" stop-color="#52ffe7" stop-opacity=".45"/>
+    </linearGradient>
+    <linearGradient id="gold" x2=".25" y2="1">
+      <stop stop-color="#fff2be"/>
+      <stop offset=".52" stop-color="#ecc77b"/>
+      <stop offset="1" stop-color="#bf8346"/>
+    </linearGradient>
+    <linearGradient id="silver" x2="0" y2="1">
+      <stop stop-color="white"/>
+      <stop offset="1" stop-color="#c5e3ff"/>
+    </linearGradient>
+    <radialGradient id="fire">
+      <stop stop-color="#fff3bd"/>
+      <stop offset=".18" stop-color="#ffbe58" stop-opacity=".92"/>
+      <stop offset="1" stop-color="#fa963e" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="frame"><rect width="1200" height="216" rx="19"/></clipPath>
+    <path id="star" d="M-6 0Q0 0 0-8Q0 0 6 0Q0 0 0 8Q0 0-6 0" fill="#dbfbff"/>
+    <g id="tower">
+      <path fill="#0a192e" d="M-21 216l8-69v-20l-10-12v-9h9l4-19L0 60l10 27 4 19h9v9l-10 12v20l8 69Z"/>
+      <path fill="#255378" d="M0 60l10 27 4 19H5zm5 66 6-5 1 27 7 68H8z"/>
+      <path fill="#75b9d1" d="M0 60l12 28 3 17-5-10zM-24 104h12l6 3 6-3 11 1 12-3 1 5h-48Z"/>
+      <path fill="#0c1d37" d="M-24 107l-3-20 10 20zm41 0 10-20-3 20z"/>
+      <path stroke="#5286a7" fill="none" d="M-21 112l15 8 6 9 6-9 15-8m-32 31 11 8 11-8"/>
+      <ellipse cy="135" rx="18" ry="23" fill="url(#fire)" opacity=".6"/>
+      <path fill="#ffe09a" d="M0 126l3 6v9l-3 3-3-3v-9Z"/>
+    </g>
+    <g id="bridge">
+      <path fill="#0a172b" d="M0 155l307 11 9 4h284v36H433c-79 0-109 13-127 29H0Z"/>
+      <path fill="#1d405d" d="M0 173l282 7 12 7 149 3-132 4-40 22H0Z"/>
+      <path fill="#08142a" d="M0 185l190 5-32 26H0Z"/>
+      <path fill="#6aa4bb" d="M0 153l261 9 11-2 39 4 8 3 281 3v4l-295-2-11-4-294-9Z"/>
+      <path fill="#142d49" d="M374 168v-8h14v8zm63 0v-7h16v8zm62 2v-7h17v7zm62 0v-7h16v7z"/>
+      <path fill="#0a172b" d="M320 168v-7h11v7zm-66-4v-8h13v8zm-54-2v-8h14v8zm-51-2v-9h14v10z"/>
+      <path d="M270 215q42-30 134-31h196" stroke="#5394ab" stroke-width="2" fill="none"/>
+      <path fill="#396484" d="M318 172l4 27 5-27 5 12 2-12zm103 1 3 16 3-16zm61 1 3 23 5-23zm41 0 4 12 2-12z"/>
+      <use xlink:href="#tower" transform="translate(231 -38) scale(1.19)"/>
+      <use xlink:href="#tower" transform="translate(285 50) scale(.8)"/>
+      <path fill="#0b1c33" d="M0 80l34 25 9-3 26 36 16-8 44 19 23 35 69 32H0Z"/>
+      <path fill="#32608a" d="M0 77l32 25 13-3 23 37 18-10 47 24-45-11-6 21-27-21-14-26-11 4Z"/>
+      <path fill="#142d49" d="M0 131l38 22 13 24 30 5 53 34H0Z"/>
+      <path fill="#080f24" d="M0 152l42 30 11 15 22-3 61 22H0Z"/>
+    </g>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1200" height="216" fill="url(#sky)"/>
+    <ellipse cx="151" cy="126" rx="300" ry="166" fill="url(#haze)"/>
+    <ellipse cx="1065" cy="134" rx="294" ry="169" fill="url(#haze)"/>
+    <path fill="url(#veil)" d="M-80-90h471C312-8 224 6 205 37S99 39 0 103Z"/>
+    <path fill="url(#veil)" opacity=".63" d="M104-90H521C435 8 312 5 297 24s-75 7-127 45Z"/>
+    <path fill="url(#veil)" d="M612-74h640V87c-96 5-179-42-235-35-99 12-76-41-236-34Z"/>
+    <path fill="#224568" d="M0 67l71 49 33-14 41-39 49 54 19-6 65 36 32-24 41 24 21-5 39 21 61-8 22 20H0Zm1200-2-66 31-19-7-40 42-36-33-45 48-62-38-23 18-26-4-38 31-36-11-61 27-39-10-20 17h511Z"/>
+    <path fill="#4883a0" d="M69 115l76-52-32 52 1-16zm127-1-51-51 9 42 6-14zm923-25-42 40 15-4 7-11 15 4zm-116 50 36-41-17 41v-13zM310 123l-28 27 33-16Z"/>
+    <g opacity=".87">
+      <use xlink:href="#star" x="87" y="54"/><use xlink:href="#star" x="327" y="82"/>
+      <use xlink:href="#star" x="846" y="39"/><use xlink:href="#star" x="1073" y="74"/>
+      <path stroke="#bce6ff" stroke-width="2.2" stroke-linecap="round" d="M45 27h0m78 8h0m61 32h0m17-52h0m101 28h0m-30 31h0m90 13h0m54-60h0m82 13h0m69-20h0m171 10h0m27 103h0m112-77h0m62-35h0m114 11h0m75 31h0m21-40h0M383 119h0m69 18h0m395-28h0M41 77h0m1108 33h0"/>
+    </g>
+    <use xlink:href="#bridge"/>
+    <use xlink:href="#bridge" transform="translate(1200 0) scale(-1 1)"/>
+    <!-- Crossed blades and a custom, outlined wordmark. -->
+    <g transform="translate(412 47)" fill="url(#gold)">
+      <path d="M1 1l16 4 49 50-6 6-49-49 43 55-4 3L5 17Zm73 0L58 5 42 22l6 7 16-17-14 19 5 5 15-19ZM27 40l-17 17 7 7 17-17z"/>
+      <path d="M2 49l4-4 23 23-4 4-9-7-9 10-6-6 10-9zm70 0-4-4-23 23 4 4 9-7 10 10 6-6-10-9z"/>
+    </g>
+    <g transform="translate(513 58)" fill="url(#silver)">
+      <path d="M0 0h12v21h20V0h12v54H32V32H12v22H0ZM54 0h12v22L86 0h15L79 24l23 30H87L71 32l-5 6v16H54Z"/>
+      <path d="M137 17l-4 8c-9-5-18-5-18-1 0 6 24 2 24 18 0 14-20 17-36 8l5-9c9 6 20 6 20 2 0-6-24-3-24-17 0-14 18-17 33-9Z"/>
+      <path d="M147 0h12v43h23v11h-35ZM232 7l-7 9c-10-10-28-6-28 11 0 14 12 20 24 15v-9h-12V23h24v25c-20 14-49 6-49-21 0-25 27-36 48-20ZM238 0h44v11h-16v43h-12V11h-16Z"/>
+    </g>
+    <path stroke="#d2ac69" fill="none" d="M464 139h106l7 4h9m28 0h9l7-4h106m-145 4 9-9 9 9-9 9z"/>
+    <path fill="#ffe6ac" d="M596 143l4-4 4 4-4 4z"/>
+  </g>
+</svg>

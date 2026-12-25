@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="230" height="44" viewBox="0 0 230 44" role="img" aria-label="下载 Windows x64 正式版">
+  <defs>
+    <linearGradient id="blue" x2=".2" y2="1">
+      <stop stop-color="#2073dc"/>
+      <stop offset="1" stop-color="#074faa"/>
+    </linearGradient>
+  </defs>
+  <rect x=".5" y=".5" width="229" height="43" rx="21.5" fill="url(#blue)" stroke="#5398ed"/>
+  <path d="M24 14v11m-5-5 5 5 5-5m-13 6v2q0 2 2 2h12q2 0 2-2v-2" fill="none" stroke="white" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="130" y="27.3" font-family="Segoe UI, PingFang SC, Microsoft YaHei, sans-serif" font-weight="600" text-anchor="middle" font-size="15" fill="white">下载 Windows x64 正式版</text>
+</svg>
