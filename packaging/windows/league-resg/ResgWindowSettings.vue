@@ -104,7 +104,7 @@
     >
       {{ t('settings.multiWindow.resgWindow.genericError') }}
     </div>
-    <div class="text-right text-xs text-neutral-500 dark:text-neutral-400">
+    <div class="px-4 py-2 text-xs leading-relaxed text-neutral-600 dark:text-neutral-300">
       {{ t('settings.multiWindow.resgWindow.scope') }}
     </div>
   </SettingsSection>

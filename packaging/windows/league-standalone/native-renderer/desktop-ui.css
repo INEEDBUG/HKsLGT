@@ -1,6 +1,5 @@
 /* Main webview only. Keep the compact Mini and its 340 × 420 hit targets independent. */
 :root {
-  --hk-canvas: #f2f2f7;
   --hk-surface: #fff;
   --hk-bar: #e9eaf1;
   --hk-ink: #17171b;
@@ -14,7 +13,6 @@
   --hk-gutter: clamp(20px, 4vw, 48px);
 }
 [data-theme='dark'] {
-  --hk-canvas: #101013;
   --hk-surface: #1e1e22;
   --hk-bar: #17171b;
   --hk-ink: #fafafd;
@@ -26,9 +24,9 @@
 }
 /* A custom palette still owns its accent and surface colours. */
 [data-theme-id]:not([data-theme-id='light']):not([data-theme-id='dark']) {
-  --hk-canvas: var(--la-background-color-primary);
   --hk-surface: color-mix(in srgb, var(--la-background-color-primary) 93%, var(--la-color-text-themed, #888));
   --hk-bar: color-mix(in srgb, var(--la-background-color-primary) 96%, var(--la-color-text-themed, #888));
+  --hk-panel: color-mix(in srgb, var(--hk-surface) 76%, transparent);
   --hk-ink: var(--la-color-text-themed, inherit);
   --hk-secondary: color-mix(in srgb, var(--la-color-text-themed, currentColor) 74%, transparent);
 }
@@ -36,7 +34,6 @@
   font-family: system-ui, "Segoe UI Variable", "Microsoft YaHei UI", sans-serif;
   -webkit-font-smoothing: antialiased;
 }
-.app-frame.use-plain-bg:not(.mica) { background-color: var(--hk-canvas); }
 .app-frame .app-sidebar .sidebar-menu .indicator-rail { display: none; }
 .app-frame .app-sidebar .menu-item .menu-item__inner {
   border-radius: 11px;
@@ -59,13 +56,12 @@
 }
 .app-frame .settings-section, .n-modal .settings-section { --settings-row-x-padding: 16px; }
 :is(.app-frame, .n-modal) .settings-section:not(.settings-section--no-bg) .settings-section-body {
-  background: var(--hk-surface);
   border-radius: var(--hk-corner);
 }
 :is(.app-frame, .n-modal) .settings-section-title {
   font-weight: 600;
   font-size: 14px;
-  color: var(--hk-secondary);
+  color: var(--hk-ink);
 }
 :is(.app-frame, .n-modal) .n-switch:not(.n-switch--disabled).n-switch--active .n-switch__rail {
   background-color: var(--hk-positive);
@@ -87,11 +83,15 @@
 
 /* Keep navigation material separate from the full-resolution artwork. */
 :root {
+  --hk-blur: blur(20px) saturate(1.25);
   --hk-pad: clamp(12px,1.65vw,28px);
   --hk-muted: #435371;
   --hk-edge: #ffffffab;
   --hk-shelf: #f8fbffcf;
   --hk-veil: #f4f9ff9e;
+  --hk-panel: #f8fbffac;
+  --hk-rim: #ffffffb8;
+  --hk-glint: #fff9;
   --hk-win: #0065b7;
   --hk-loss: #bd1945;
   --hk-wash: linear-gradient(90deg,#eff6ff29,#edf4ffd9 23%,#edf4ff80 43%,transparent 61%);
@@ -104,6 +104,9 @@
   --hk-edge: #f2f5ff50;
   --hk-shelf: #161d2fc7;
   --hk-veil: #101b3687;
+  --hk-panel: #121d34a6;
+  --hk-rim: #dbeaff35;
+  --hk-glint: #ffffff1c;
   --hk-action: #9dccff;
   --hk-win: #76d4ff;
   --hk-loss: #ff98ad;
@@ -113,11 +116,11 @@
     radial-gradient(ellipse 28% 35% at 72% 86%,#4a346790,transparent 95%),
     linear-gradient(138deg,#172139,#0a1221 68%,#1b2137);
 }
-.app-frame:has(.league-overview) {
+[data-hk-scene] .app-frame {
   isolation: isolate;
   background: var(--hk-mist);
 }
-.app-frame:has(.league-overview)::before {
+.app-frame::before {
   content: '';
   position: absolute;
   inset: 0;
@@ -127,8 +130,7 @@
               linear-gradient(#000 0%,#000 37%,#0006 64%,transparent 85%);
   mask-composite: intersect;
 }
-.app-frame:has([data-scene='custom']) {
-  --hk-art: var(--hk-custom-art);
+[data-hk-scene='custom'] {
   --hk-position: right;
   --hk-size: 87%;
 }
@@ -140,23 +142,20 @@
 @media (prefers-reduced-motion: reduce) {
   ::view-transition-old(root), ::view-transition-new(root) { animation: none; }
 }
-.app-frame:has([data-scene='kindred']) {
-  --hk-art: url('./views/league-overview/backgrounds/Kindred_3.jpg');
+[data-hk-scene='kindred'] {
   --hk-position: -152%;
   --hk-size: 111%;
 }
-.app-frame:has([data-scene='ahri']) {
-  --hk-art: url('./views/league-overview/backgrounds/Ahri_27.jpg');
+[data-hk-scene='ahri'] {
   --hk-position: -155%;
   --hk-size: 106%;
 }
-.app-frame:has([data-scene='aurora']) {
-  --hk-art: url('./views/league-overview/backgrounds/Aurora_0.jpg');
+[data-hk-scene='aurora'] {
   --hk-position: -132%;
   --hk-size: 110%;
 }
-.app-frame:has(.league-overview) .app-titlebar {
-  background: linear-gradient(180deg,var(--hk-shelf),transparent);
+.app-frame .app-titlebar {
+  background: radial-gradient(ellipse 85% 130% at 90% 0%,var(--hk-shelf) 12%,transparent 95%);
   color: var(--hk-ink);
 }
 .app-frame .app-frame__left:has(.app-sidebar) {
@@ -173,7 +172,7 @@
   box-shadow: inset 1px 1px 2px #fff3,inset -1px -1px 2px #e6efff21,0 8px 28px #080d2812;
   border: 1px solid var(--hk-edge);
   border-radius: 29px;
-  backdrop-filter: blur(20px) saturate(1.3);
+  backdrop-filter: var(--hk-blur);
   box-sizing: border-box;
   color: var(--hk-ink);
 }
@@ -209,16 +208,94 @@
   .app-frame .app-sidebar .app-sidebar__head { padding-block: 7px; }
   .app-frame { --hk-pad: 8px; }
 }
-.app-frame:has(.reduce-glass) {
-  --hk-shelf: var(--hk-surface);
-  --hk-veil: var(--hk-bar);
+
+/* Keep the same composition across routes. Quiet the artwork behind dense text. */
+.app-frame:not(:has(.league-overview))::before {
+  opacity: .38;
+  filter: blur(5px);
 }
-.app-frame:has(.reduce-glass) :is(.app-sidebar,.overview-panel,.pill) { backdrop-filter: none; }
+.app-frame .hk-page-tabs,
+.app-frame .settings-section:not(.settings-section--no-bg) > .settings-section-body,
+.app-frame .league-player-search .search-status,
+.app-frame :is(.hk-history, .hk-game),
+.n-modal.n-card {
+  background: linear-gradient(134deg,#ffffff0e,transparent 48%,#99caff0c), var(--hk-panel);
+  box-shadow: inset 0 0 0 1px var(--hk-rim), inset 1px 2px 2px var(--hk-glint),
+    0 6px 18px #0815340b;
+  backdrop-filter: var(--hk-blur);
+}
+.app-frame .hk-page-tabs {
+  align-items: center;
+  padding: 4px 18px;
+  margin: 3px var(--hk-pad) 0;
+  border: 0;
+  border-radius: 22px;
+  background-color: var(--hk-veil);
+}
+.app-frame .hk-page-tabs > :first-child { margin-bottom: 0; color: var(--hk-ink); }
+.app-frame .hk-page-tabs .n-tabs-tab {
+  padding: 7px 12px;
+  border-radius: 18px;
+}
+
+.app-frame .hk-page-tabs > .n-tabs { min-width: 0; flex: 1; }
+.app-frame .hk-page-tabs .n-tabs-tab-pad { flex: 0 0 5px; width: 5px; }
+@media (max-width: 1100px) {
+  .app-frame .hk-page-tabs { padding-inline: 12px; }
+  .app-frame .hk-page-tabs > :first-child { margin-right: 12px; }
+  .app-frame .hk-page-tabs .n-tabs-tab { padding-inline: 8px; }
+  .app-frame .hk-page-tabs .n-tabs-tab .n-icon { display: none; }
+}
+.app-frame .hk-page-tabs .n-tabs-tab.n-tabs-tab--active {
+  color: var(--hk-action);
+  background: var(--hk-tint);
+  box-shadow: inset 0 1px 1px var(--hk-edge), inset 0 -1px 1px var(--hk-rim);
+}
+.app-frame .hk-page-tabs .n-tabs-bar { display: none; }
+:is(.app-frame, .n-modal) .settings-row:not(.settings-row--disabled) .settings-row-label-description,
+:is(.app-frame, .n-modal) .settings-section-footer { color: var(--hk-muted); }
+:is(.settings-modal-tabs, .settings-section-body) .n-tabs-nav .n-tabs-tab.n-tabs-tab--active { color: var(--hk-action); }
+:is(.settings-modal-tabs, .settings-section-body) .n-tabs-nav .n-tabs-bar { background-color: var(--hk-action); }
+.app-frame .league-player-search .search-status {
+  padding: clamp(18px, 2.2vw, 32px);
+  border-radius: 24px;
+}
+.app-frame .league-player-search :is(.match-list, .native-search .n-input) {
+  background: var(--hk-shelf);
+}
+/* The history breakpoint and game grid both measure the parent with ResizeObserver. */
+.app-frame__right-content:has(> :is(.hk-history, .hk-game)) {
+  margin: 3px var(--hk-pad) var(--hk-pad);
+}
+.app-frame :is(.hk-history, .hk-game) {
+  border-radius: 24px;
+  overflow: hidden;
+}
+.n-modal.n-card {
+  border-radius: 24px;
+  background-color: var(--hk-shelf);
+  color: var(--hk-ink);
+}
+.n-modal .settings-section:not(.settings-section--no-bg) > .settings-section-body {
+  background: var(--hk-panel);
+  box-shadow: inset 0 0 0 1px var(--hk-rim);
+}
+:root.reduce-glass {
+  --hk-shelf: var(--hk-surface);
+  --hk-panel: var(--hk-surface);
+  --hk-veil: var(--hk-bar);
+  --hk-blur: none;
+}
 @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
-  .app-frame { --hk-shelf: var(--hk-surface); --hk-veil: var(--hk-bar); }
-  .app-frame :is(.app-sidebar,.overview-panel,.pill) { backdrop-filter: none; }
+  :root {
+    --hk-shelf: var(--hk-surface);
+    --hk-panel: var(--hk-surface);
+    --hk-veil: var(--hk-bar);
+    --hk-blur: none;
+  }
 }
 @media (forced-colors: active) {
-  .app-frame:has(.league-overview)::before { background: none; }
-  .league-overview :is(button, .overview-panel) { border: 1px solid ButtonText; }
+  .app-frame::before { background: none; }
+  .league-overview :is(button, .overview-panel), .settings-section-body, .hk-page-tabs,
+  .hk-page-tabs .n-tabs-tab--active, .search-status, .n-modal.n-card { border: 1px solid ButtonText; }
 }

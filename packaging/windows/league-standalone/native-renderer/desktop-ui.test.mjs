@@ -30,6 +30,24 @@ test('main window loads grouped surfaces and a persistent keyboard focus mark, p
   assert.match(main, /-webkit-app-region: initial !important/)
 })
 
+test('the main window keeps glass and wallpaper independent of the cached overview', () => {
+  const css = render('App.vue', '<style scoped>')
+  const stage = readFileSync(new URL('../stage.ps1', import.meta.url), 'utf8')
+  assert.match(stage, /'App\.vue'[^@]+@'[\s\S]*?\nprovideLeagueAppearance\(\)/)
+  assert.match(css, /\.app-frame::before\s*\{[^}]*var\(--hk-art\)/)
+  assert.doesNotMatch(css, /\.app-frame:has\(\.league-overview\)::before/)
+  const glass = css.match(/([^{}]+)\{[^{}]*background:[^{}]*var\(--hk-panel\);[^{}]*backdrop-filter: var\(--hk-blur\)/)
+  assert.ok(glass)
+  for (const target of ['.hk-page-tabs', '.settings-section-body', '.search-status', '.hk-history', '.hk-game', '.n-modal']) {
+    assert.ok(glass[1].includes(target), target)
+  }
+  for (const selector of [':root.reduce-glass', '@media (prefers-reduced-transparency: reduce)']) {
+    const fallback = css.slice(css.indexOf(selector)).split('}')[0]
+    assert.ok(fallback.includes('--hk-blur: none'))
+    assert.ok(fallback.includes('--hk-panel: var(--hk-surface)'))
+  }
+})
+
 test('the overview announces ready check, reconnect and post-game states instead of reporting idle', () => {
   const view = readFileSync(new URL('../LeagueOverview.vue', import.meta.url), 'utf8')
   const phase = view.match(/const phase = computed\(\(\) => \{([\s\S]*?)\n\}\)/)[1]

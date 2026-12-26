@@ -23,6 +23,8 @@ $revision = (git -C $root rev-parse HEAD).Trim()
 if ($env:GITHUB_SHA -and $revision -cne $env:GITHUB_SHA) { throw 'Unexpected workflow checkout.' }
 
 $known = [ordered]@{
+  # Published 1.0.1-beta.1.
+  'trusted-1.0.1-beta.1.json' = 'e554daecf2ff2137cab6a4e50ad3183fc013449d6a1b0cd10852237f17a521ed'
   # Published 1.0.0 from the Windows release workflow.
   'trusted-1.0.0.json' = 'f648e88e7bf86681fc5209c7369745c0ca9cc38b5e27681a90f9ced3df8e993a'
   # Exact native inventories from the delivered beta.21 through beta.34 installers.

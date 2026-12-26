@@ -1,5 +1,5 @@
 <template>
-  <button class="pill artwork" :data-scene="active.id" :aria-expanded="open"
+  <button class="pill artwork" :aria-expanded="open"
     :aria-label="english ? 'Change background' : '更换背景'" :title="active.label" @click="toggle(true)">
     <slot /><span>{{ active.label }}</span>
   </button>
@@ -36,7 +36,7 @@
         <span v-else>{{ english ? 'Online gallery or local JPG, PNG, WebP · Up to 4 MB' : '国服皮肤图库 · 本地 JPG、PNG、WebP 最多 4 MB' }}</span>
       </div>
       <label class="art-reduce">{{ english ? 'Reduce transparency' : '降低透明度' }}
-        <NSwitch size="small" :value="reduce" @update:value="emit('update:reduce', $event)" />
+        <NSwitch size="small" :value="reduce" @update:value="setReduce" />
       </label>
       <div class="art-actions">
         <input ref="file" type="file" accept="image/jpeg,image/png,image/webp" hidden @change="importPicture">
@@ -50,32 +50,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onDeactivated, onUnmounted, ref, shallowReactive, shallowRef, watchEffect } from 'vue'
+import { computed, onDeactivated, onUnmounted, ref, shallowRef } from 'vue'
 import { NButton, NModal, NSelect, NSwitch, useMessage } from 'naive-ui'
-import kindred from './backgrounds/Kindred_3.jpg'
-import ahri from './backgrounds/Ahri_27.jpg'
-import aurora from './backgrounds/Aurora_0.jpg'
-import {
-  builtInId, decodeWallpaper, fetchHeroes, fetchSkins, fetchSplash, wallpaper,
-  type BuiltIn, type Mode, type Option, type Wallpaper
-} from './skin-art'
+import { decodeWallpaper, fetchHeroes, fetchSkins, fetchSplash, type Mode, type Option } from './skin-art'
+import { release, useLeagueAppearance, type Scene } from './league-appearance'
 
-const props = defineProps<{ theme: Mode; english: boolean; reduce: boolean }>()
-const emit = defineEmits<{ 'update:reduce': [value: boolean] }>()
-const message = useMessage()
-const modes = ['light', 'dark'] as const
-const presets = computed(() => [
-  { id: 'kindred', url: kindred, short: props.english ? 'Kindred' : '千珏', label: props.english ? 'Spirit Blossom Kindred' : '灵魂莲华 · 千珏' },
-  { id: 'ahri', url: ahri, short: props.english ? 'Ahri' : '阿狸', label: props.english ? 'Spirit Blossom Ahri' : '灵魂莲华 · 阿狸' },
-  { id: 'aurora', url: aurora, short: props.english ? 'Aurora' : '阿萝拉', label: props.english ? 'Aurora' : '双界灵兔 · 阿萝拉' }
-] as const)
-type Scene = { id: BuiltIn; url: string; label: string } | { id: 'custom'; url: string; label: string; image: Blob }
-const preset = (id: BuiltIn) => presets.value.find(p => p.id === id)!
-let legacy: string | null = null
-try { legacy = localStorage.getItem('hkslgt.overview.scene') } catch { /* use the original defaults */ }
-const saved = shallowReactive<Record<Mode, Scene>>({
-  light: preset(builtInId('light', legacy)), dark: preset(builtInId('dark', legacy))
-})
+const props = defineProps<{ theme: Mode; english: boolean }>()
+const { modes, presets, saved, saving, applyScene, reduce, setReduce } = useLeagueAppearance()
 const active = computed(() => saved[props.theme])
 const open = ref(false)
 const editing = ref<Mode>(props.theme)
@@ -86,37 +67,9 @@ const skins = shallowRef<Option[]>([])
 const hero = ref<string | null>(null)
 const skin = ref<string | null>(null)
 const busy = ref('')
-const saving = ref(false)
 const error = ref('')
 const file = ref<HTMLInputElement>()
 let task: AbortController | undefined
-let disposed = false
-
-// The frame paints across the sidebar and overview. Publish only decoded local blob URLs.
-watchEffect(() => {
-  const style = document.documentElement.style
-  if (active.value.id === 'custom') style.setProperty('--hk-custom-art', 'url("' + active.value.url + '")')
-  else style.removeProperty('--hk-custom-art')
-})
-function release(scene?: Scene) {
-  if (scene?.id === 'custom') URL.revokeObjectURL(scene.url)
-}
-
-async function restore(mode: Mode) {
-  const initial = saved[mode]
-  try {
-    const entry = await wallpaper(mode)
-    if (!entry) return
-    const scene: Scene = entry.id === 'custom'
-      ? { id: 'custom', image: entry.image, label: entry.name, url: await decodeWallpaper(entry.image) }
-      : preset(builtInId(mode, entry.id))
-    if (disposed || saved[mode] !== initial) release(scene)
-    else saved[mode] = scene
-  } catch {
-    if (!disposed) message.warning(props.english ? 'Background unavailable. Using a preset.' : '无法读取保存的背景，已使用内置插画。')
-  }
-}
-modes.forEach(restore)
 
 function clearDraft() {
   task?.abort()
@@ -141,12 +94,7 @@ function selectPreset(item: Scene) {
   draft.value = item
 }
 onDeactivated(() => toggle(false))
-onUnmounted(() => {
-  disposed = true
-  clearDraft()
-  modes.forEach(mode => release(saved[mode]))
-  document.documentElement.style.removeProperty('--hk-custom-art')
-})
+onUnmounted(clearDraft)
 
 // Each choice cancels the previous request. Decoding can outlive cancellation.
 async function load(kind: string, run: (signal: AbortSignal) => Promise<void>) {
@@ -217,23 +165,9 @@ async function apply() {
   if (saving.value || !draft.value || busy.value || error.value) return
   const mode = editing.value
   const scene = draft.value
-  const previous = saved[mode]
   draft.value = undefined
-  saved[mode] = scene
-  saving.value = true
   toggle(false)
-  const entry: Wallpaper = scene.id === 'custom'
-    ? { id: scene.id, name: scene.label, image: scene.image }
-    : { id: scene.id }
-  await nextTick()
-  release(previous)
-  try {
-    await wallpaper(mode, entry)
-  } catch {
-    message.warning(props.english ? 'Applied for this session only.' : '本次生效，未能保存外观。')
-  } finally {
-    saving.value = false
-  }
+  await applyScene(mode, scene)
 }
 </script>
 
@@ -241,9 +175,9 @@ async function apply() {
 .art-picker {
   box-sizing: border-box; width: min(420px, 90vw); max-height: 92vh; overflow: auto;
   display: grid; gap: 12px; padding: 20px; color: var(--hk-ink);
-  background: color-mix(in srgb, var(--hk-surface) 91%, transparent);
+  background: var(--hk-shelf);
   border: 1px solid var(--hk-edge); border-radius: 24px;
-  backdrop-filter: blur(24px) saturate(1.25);
+  backdrop-filter: var(--hk-blur);
   box-shadow: 0 22px 72px #060e2640, inset 0 1px 1px #ffffff18;
 }
 .art-picker button:focus-visible { outline: 2px solid var(--hk-action); }

@@ -1,6 +1,6 @@
 <template>
   <NScrollbar>
-    <main class="league-overview" :class="{ 'reduce-glass': reduce }">
+    <main class="league-overview">
       <header>
         <h1>{{ english ? 'Overview' : '总览' }}</h1>
         <button class="pill lookup-row" @click="router.push({ name: 'league-lookup' })">
@@ -46,7 +46,7 @@
             </div>
           </NPopover>
         </div>
-        <LeagueArtwork :theme="app.colorTheme" :english="english" :reduce="reduce" @update:reduce="setReduce">
+        <LeagueArtwork :theme="app.colorTheme" :english="english">
           <Glyph name="photo" />
         </LeagueArtwork>
       </section>
@@ -177,18 +177,6 @@ const modeTitle = computed(() => {
   return english.value ? 'ARAM Mayhem' : '海克斯大乱斗'
 })
 const openHistory = () => router.push({ name: 'player-tabs' })
-const reduce = ref(false)
-try {
-  reduce.value = localStorage.getItem('hkslgt.overview.reduce') === 'true'
-} catch {
-  // A read-only profile still supports in-memory preferences.
-}
-function setReduce(value: boolean) {
-  reduce.value = value
-  try { localStorage.setItem('hkslgt.overview.reduce', String(value)) }
-  catch { message.warning(english.value ? 'Applied for this session only.' : '本次生效，未能保存外观。') }
-}
-
 type Launcher = {
   id: string
   name: string
@@ -325,7 +313,7 @@ button.pill, .league-overview :deep(button.artwork) {
   min-height: 43px; padding-inline: 19px; border-radius: 100px; font-weight: 600;
   background: linear-gradient(135deg,#ffffff14,transparent 50%,#abcaff16),var(--hk-veil);
   box-shadow: inset 1px 1px 1px #fff2, 0 6px 16px #05112f13;
-  border: 1px solid var(--hk-edge); backdrop-filter: blur(16px) saturate(1.3);
+  border: 1px solid var(--hk-edge); backdrop-filter: var(--hk-blur);
   transition: background-color .15s, transform .15s;
 }
 button.pill:hover, .league-overview :deep(button.artwork:hover) { background-color: var(--hk-surface); }
@@ -363,7 +351,7 @@ button.primary:hover { filter: brightness(1.08); }
 .overview-panel {
   border: 1px solid var(--hk-line); border-top-color: var(--hk-edge); border-radius: 26px;
   background: linear-gradient(133deg,#ffffff09,transparent 45%,#a5bdf907),var(--hk-shelf);
-  padding: 15px clamp(16px,1.8vw,28px) 10px; backdrop-filter: blur(20px) saturate(1.25);
+  padding: 15px clamp(16px,1.8vw,28px) 10px; backdrop-filter: var(--hk-blur);
   box-shadow: inset 0 1px 1px #ffffff09,0 9px 30px #0a102014;
 }
 .panel-head { justify-content: space-between; margin-bottom: 8px; min-height: 32px; }

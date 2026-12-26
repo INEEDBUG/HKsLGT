@@ -25,7 +25,7 @@ foreach ($name in @('profile-bootstrap.ts', 'league-profile.ts')) {
 $overviewDir = Join-Path $SourceRoot 'src\renderer\src-main-window\views\league-overview'
 New-Item -ItemType Directory -Path $overviewDir -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'backgrounds') -Destination $overviewDir -Recurse
-foreach ($name in @('LeagueArtwork.vue', 'skin-art.ts', 'LeagueOverview.vue', 'LeagueRecentMatches.vue', 'LeaguePlayerSearch.vue', 'LeagueUpdateButton.vue', 'league-update.ts')) {
+foreach ($name in @('LeagueArtwork.vue', 'league-appearance.ts', 'skin-art.ts', 'LeagueOverview.vue', 'LeagueRecentMatches.vue', 'LeaguePlayerSearch.vue', 'LeagueUpdateButton.vue', 'league-update.ts')) {
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $overviewDir
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'installer.nsh') -Destination (Join-Path $SourceRoot 'build\mgs-league-installer.nsh')
@@ -105,6 +105,14 @@ redirect: { name: 'league-overview' }
       component: () => import('@main-window/views/league-overview/LeaguePlayerSearch.vue')
 '@
 Update-StandaloneSource (Join-Path $renderer 'App.vue') '<KeepAlive>' '<KeepAlive :max="3">'
+Update-StandaloneSource (Join-Path $renderer 'App.vue') 'const as = useAppCommonStore()' @'
+import { provideLeagueAppearance } from './views/league-overview/league-appearance'
+const as = useAppCommonStore()
+provideLeagueAppearance()
+'@
+Update-StandaloneSource (Join-Path $renderer 'components\TabbedPage.vue') 'class="flex items-end border-b' 'class="hk-page-tabs flex items-end border-b'
+Update-StandaloneSource (Join-Path $renderer 'views\player-tabs\PlayerTabs.vue') 'class="h-full max-w-full"' 'class="hk-history h-full max-w-full"'
+Update-StandaloneSource (Join-Path $renderer 'views\ongoing-game\OngoingGame.vue') '<div class="h-full">' '<div class="hk-game h-full">'
 $mainWindow = 'src\main\shards\window-manager\main-window\window.ts'
 Update-StandaloneSource $mainWindow "static readonly TITLE = 'MaxGameStudio'" "static readonly TITLE = '英雄联盟工具箱'"
 Update-StandaloneSource 'src\renderer\main-window.html' '<title>MaxGameStudio</title>' '<title>英雄联盟工具箱</title>'
