@@ -11,7 +11,7 @@ $plugins = (Resolve-Path -LiteralPath $PluginDirectory).Path
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ('mgs-nsis-test-' + [Guid]::NewGuid().ToString('n'))
 New-Item -ItemType Directory -Path $scratch | Out-Null
 $include = Join-Path $scratch 'installer.nsh'
-foreach ($name in 'installer.nsh', 'destination-guard.ps1', 'retire-user-install.ps1', 'shortcut-target.ps1') {
+foreach ($name in 'installer.nsh', 'destination-guard.ps1', 'retire-user-install.ps1', 'shortcut-target.ps1', 'finish-installer.ps1') {
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $scratch
 }
 $inventory = Join-Path $scratch 'maxgamestudio-runtime-hashes.json'
@@ -38,6 +38,9 @@ InstallDir "$TEMP\MaxGameStudioLeagueIncludeTest"
 !addplugindir "${LEAGUE_PLUGINS}"
 !include "LogicLib.nsh"
 !include "UAC.nsh"
+!include "FileFunc.nsh"
+!include "StdUtils.nsh"
+!define INSTALL_REGISTRY_KEY "Software\MaxGameStudioInstallerTests\Fixture"
 !ifndef BUILD_UNINSTALLER
 Var installMode
 Var hasPerUserInstallation
@@ -57,6 +60,9 @@ Var installMode
   !insertmacro customPageAfterChangeDir
 !endif
 !insertmacro MUI_PAGE_INSTFILES
+!ifmacrodef customFinishPage
+  !insertmacro customFinishPage
+!endif
 !insertmacro MUI_LANGUAGE "SimpChinese"
 !ifmacrodef customHeader
   !insertmacro customHeader
@@ -117,6 +123,7 @@ Section
   !ifndef BUILD_UNINSTALLER
     !ifdef MGS_LEAGUE_NATIVE_PACKAGE
       !insertmacro leagueInstallNativeFiles
+      !insertmacro customInstall
     !endif
     SetOutPath $INSTDIR
     ReadEnvStr $0 "MGS_LEAGUE_FIXTURE_CHECK_PAYLOAD"
@@ -268,7 +275,7 @@ SectionEnd
     [IO.Directory]::Delete($templateItem.FullName, $true)
   }
   Remove-Item -LiteralPath $script
-  foreach ($name in 'installer.nsh', 'destination-guard.ps1', 'retire-user-install.ps1', 'shortcut-target.ps1', 'maxgamestudio-runtime-hashes.json') {
+  foreach ($name in 'installer.nsh', 'destination-guard.ps1', 'retire-user-install.ps1', 'shortcut-target.ps1', 'finish-installer.ps1', 'maxgamestudio-runtime-hashes.json') {
     Remove-Item -LiteralPath (Join-Path $scratch $name)
   }
   foreach ($name in $nativeInputs) { Remove-Item -LiteralPath (Join-Path $scratch $name) }

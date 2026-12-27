@@ -12,6 +12,7 @@ const IPC_MODULE = 'virtual:mgs-league-native-ipc'
 const IPC_SOURCE = fileURLToPath(new URL('./tauri-ipc.ts', import.meta.url))
 const GAME_SHORTCUT_MODULE = 'virtual:mgs-league-game-shortcut'
 const GAME_SHORTCUT_COMPONENT = new URL('./NativeGameShortcut.vue', import.meta.url)
+const UPDATE_BUTTON_COMPONENT = new URL('./NativeLeagueUpdateButton.vue', import.meta.url)
 const OPGG_COMPANION = new URL('./NativeOpggCompanion.vue', import.meta.url)
 const MINI_ACTIVITY = new URL('./native-aux-activity.ts', import.meta.url)
 const TOOLBOX_ICON = new URL('./artwork/toolbox.ico', import.meta.url)
@@ -164,57 +165,6 @@ const DRAG_REGIONS = [
     'class="box-border flex h-full flex-1 items-center pt-1 pr-1 pb-0.5 pl-2 transition-all duration-300"',
     '@mousedown.left',
     'opgg'
-  ]
-]
-
-const UPDATE_BUTTON_TRANSFORMS = [
-  [
-    `    <NButton v-if="update" size="small" type="primary" tag="a" :href="update.url"
-      target="_blank" rel="noopener noreferrer">
-      {{ (english ? 'Download ' : '下载 ') + update.version }}`,
-    `    <NButton v-if="update" size="small" type="primary" :loading="downloading"
-      :disabled="status === 'checking'" @click="openDownload">
-      {{ (english ? 'Download ' : '下载 ') + update }}`
-  ],
-  ["import { checkLeagueUpdate } from './league-update'\n", ''],
-  [
-    'const update = shallowRef<Awaited<ReturnType<typeof checkLeagueUpdate>>>(null)',
-    `const update = shallowRef<string | null>(null)
-const downloading = ref(false)`
-  ],
-  [
-    "import { NButton } from 'naive-ui'",
-    `import { NButton } from 'naive-ui'
-import { useInstance } from '@renderer-shared/shards'
-import { AkariIpcRenderer } from '@renderer-shared/shards/ipc'`
-  ],
-  ['const app = useAppCommonStore()', 'const app = useAppCommonStore()\nconst ipc = useInstance(AkariIpcRenderer)'],
-  [
-    "  if (status.value === 'checking') return",
-    "  if (status.value === 'checking' || downloading.value) return"
-  ],
-  [
-    `    update.value = await checkLeagueUpdate(app.version)`,
-    `    const result = await ipc.call<{ availableVersion: string | null }>('league-update-main', 'check')
-    update.value = result.availableVersion`
-  ],
-  [
-    'onMounted(() => {',
-    `async function openDownload() {
-  const version = update.value
-  if (!version || downloading.value || status.value === 'checking') return
-  downloading.value = true
-  try {
-    await ipc.call('league-update-main', 'openDownload', version)
-  } catch {
-    update.value = null
-    status.value = 'error'
-  } finally {
-    downloading.value = false
-  }
-}
-
-onMounted(() => {`
   ]
 ]
 
@@ -414,8 +364,23 @@ const invitationPending = ref(false)`],
   ])
   const piniaSync = join(sourceRoot, 'src/renderer-shared/shards/pinia-mobx-utils/pinia-state-sync.ts')
   transforms.set(piniaSync.replaceAll('\\', '/'), NATIVE_STATE_TRANSFORMS)
-  const updateButton = join(sourceRoot, 'src/renderer/src-main-window/views/league-overview/LeagueUpdateButton.vue')
-  transforms.set(updateButton.replaceAll('\\', '/'), UPDATE_BUTTON_TRANSFORMS)
+  const updateButton = `${stagedSourcePrefix}src/renderer/src-main-window/views/league-overview/LeagueUpdateButton.vue`
+  const overview = `${stagedSourcePrefix}src/renderer/src-main-window/views/league-overview/LeagueOverview.vue`
+  transforms.set(overview, [
+    ['        </section>\n        <section class="overview-panel">', `          <div class="quick-row">
+            <span class="tile toolbox-update" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor"
+                stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M20 10a8 8 0 0 0-14-3L4 9m0-5v5h5M4 14a8 8 0 0 0 14 3l2-2m0 5v-5h-5" />
+              </svg>
+            </span>
+            <LeagueUpdateButton show-automatic-options />
+          </div>
+        </section>
+        <section class="overview-panel">`],
+    ['.quick-row { min-height: var(--hk-row);', `.toolbox-update { background: linear-gradient(#45d4cf,#008a9c); }
+.quick-row { min-height: max(56px, calc(var(--hk-row) * .8));`]
+  ])
   const resources = join(sourceRoot, 'src/renderer-shared/providers/game-resource/akari.ts')
   const imageComponent = join(sourceRoot, 'src/renderer-shared/components/LcuImage.vue')
   transforms.set(imageComponent.replaceAll('\\', '/'), [
@@ -740,6 +705,9 @@ const startNativeDrag = ${dragHandler}`
     },
     transform(source, id) {
       const normalized = id.replaceAll('\\', '/')
+      if (normalized === updateButton) {
+        return { code: readFileSync(UPDATE_BUTTON_COMPONENT, 'utf8'), map: null }
+      }
       if (normalized.startsWith(stagedSourcePrefix)) {
         const logo = logoComponents.get(normalized.slice(stagedSourcePrefix.length))
         if (logo) return { code: `<template>${logo}</template>`, map: null }

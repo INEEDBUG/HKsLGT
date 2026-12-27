@@ -68,11 +68,65 @@ fn native_request_is_a_credential_free_get_to_the_installed_feed() {
 }
 
 #[test]
+fn update_requires_the_installed_scope_and_never_migrates_another_copy() {
+    let exe = Path::new(r"C:\My Toolbox\MaxGameStudioLeagueToolbox.exe");
+    let here = || Some(r"C:\My Toolbox".to_owned());
+    let elsewhere = || Some(r"D:\Other".to_owned());
+    assert_eq!(
+        registered_scope(exe, here(), elsewhere()),
+        Ok("/currentuser")
+    );
+    assert_eq!(registered_scope(exe, None, here()), Ok("/allusers"));
+    for (user, machine) in [(elsewhere(), here()), (None, None), (elsewhere(), None)] {
+        assert_eq!(
+            registered_scope(exe, user, machine),
+            Err(CheckError::NotInstalled)
+        );
+    }
+}
+
+#[test]
+fn automatic_update_pins_only_the_matching_verified_download_until_handoff() {
+    let scratch = tempfile::tempdir().unwrap();
+    let offer = parse_manifest(
+        &fixture_manifest(),
+        BETA_CURRENT,
+        LeagueFeedIdentity::BETA,
+        FIXTURE_KEY,
+    )
+    .unwrap()
+    .unwrap();
+    let file = scratch.path().join(&offer.filename);
+    std::fs::write(&file, b"a different download").unwrap();
+    assert_eq!(
+        lock_installer(&file, &offer).unwrap_err(),
+        CheckError::Checksum
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), b"a different download");
+    std::fs::write(&file, INSTALLER).unwrap();
+    let other = scratch.path().join("other.exe");
+    std::fs::write(&other, INSTALLER).unwrap();
+    assert_eq!(
+        lock_installer(&other, &offer).unwrap_err(),
+        CheckError::DestinationExists
+    );
+    let pinned = lock_installer(&file, &offer).unwrap();
+    assert!(std::fs::write(&file, b"changed").is_err());
+    assert!(std::fs::rename(&file, scratch.path().join("moved.exe")).is_err());
+    drop(pinned);
+    std::fs::write(&file, b"released").unwrap();
+}
+
+#[test]
 fn opener_requires_the_currently_verified_version() {
     let updater = LeagueUpdater::default();
     let scratch = tempfile::tempdir().unwrap();
     let download = |version| runtime().block_on(updater.download(version, scratch.path()));
     assert_eq!(download(BETA_OFFER), Err(CheckError::NoVerifiedUpdate));
+    assert_eq!(
+        runtime().block_on(updater.install(BETA_OFFER, scratch.path(), true)),
+        Err(CheckError::NoVerifiedUpdate)
+    );
     *updater.verified.try_lock().unwrap() = parse_manifest(
         &fixture_manifest(),
         BETA_CURRENT,
@@ -82,6 +136,10 @@ fn opener_requires_the_currently_verified_version() {
     .unwrap();
     for forbidden in [BETA_ASSET, BETA_CURRENT, "1.0.0"] {
         assert_eq!(download(forbidden), Err(CheckError::NoVerifiedUpdate));
+        assert_eq!(
+            runtime().block_on(updater.install(forbidden, scratch.path(), false)),
+            Err(CheckError::NoVerifiedUpdate)
+        );
     }
     let target = scratch
         .path()

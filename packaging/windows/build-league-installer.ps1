@@ -48,7 +48,7 @@ $standalone = Join-Path $PSScriptRoot 'league-standalone'
 New-Item -ItemType Directory -Path $resources | Out-Null
 $encoding = [Text.UTF8Encoding]::new($false)
 try {
-  foreach ($name in @('installer.nsh', 'destination-guard.ps1', 'retire-user-install.ps1', 'shortcut-target.ps1')) {
+  foreach ($name in @('installer.nsh', 'destination-guard.ps1', 'retire-user-install.ps1', 'shortcut-target.ps1', 'finish-installer.ps1')) {
     Copy-Item -LiteralPath (Join-Path $standalone $name) -Destination $resources
   }
   . (Join-Path $resources 'retire-user-install.ps1')

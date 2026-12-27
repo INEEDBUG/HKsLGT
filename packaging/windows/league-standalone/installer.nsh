@@ -1,4 +1,4 @@
-﻿!include "nsDialogs.nsh"
+!include "nsDialogs.nsh"
 !include "LogicLib.nsh"
 
 !define MGS_LEAGUE_GUARD "${__FILEDIR__}\destination-guard.ps1"
@@ -6,6 +6,7 @@
 !define MGS_LEAGUE_SHORTCUT_TARGET "${__FILEDIR__}\shortcut-target.ps1"
 !define MGS_LEAGUE_INVENTORY "${__FILEDIR__}\maxgamestudio-runtime-hashes.json"
 !ifdef MGS_LEAGUE_NATIVE_PACKAGE
+  !define MGS_LEAGUE_FINISH "${__FILEDIR__}\finish-installer.ps1"
   !define MGS_LEAGUE_PRIOR_INVENTORY "${__FILEDIR__}\prior-program-hashes.json"
   !define MGS_LEAGUE_WEBVIEW2_BOOTSTRAPPER "${__FILEDIR__}\MicrosoftEdgeWebview2Setup.exe"
   !define MGS_LEAGUE_WEBVIEW2_VERIFIER "${__FILEDIR__}\verify-webview2-bootstrapper.ps1"
@@ -62,6 +63,23 @@ Var LeagueMutex
 Var LeagueDeferUserData
 Var LeagueIncompleteScopes
 Var LeagueRepair
+
+!ifdef MGS_LEAGUE_NATIVE_PACKAGE
+Var LeagueUpdatePackage
+Var LeagueInstallComplete
+
+!macro customFinishPage
+  !define MUI_PAGE_CUSTOMFUNCTION_PRE LeagueFinishPre
+  !define MUI_FINISHPAGE_RUN
+  !define MUI_FINISHPAGE_RUN_TEXT "启动英雄联盟工具箱"
+  !define MUI_FINISHPAGE_RUN_FUNCTION LeagueStartToolbox
+  !define MUI_FINISHPAGE_SHOWREADME
+  !define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
+  !define MUI_FINISHPAGE_SHOWREADME_TEXT "删除本次安装包（不影响工具箱和数据）"
+  !define MUI_FINISHPAGE_SHOWREADME_FUNCTION LeagueCleanup
+  !insertmacro MUI_PAGE_FINISH
+!macroend
+!endif
 
 !macro customPageAfterChangeDir
   Page custom LeagueDataPage LeagueDataLeave
@@ -135,6 +153,114 @@ Var LeagueRepair
 
 ; The custom include is prepended before electron-builder loads MUI2.
 !macro customHeader
+!ifdef MGS_LEAGUE_NATIVE_PACKAGE
+; Only a live one-click request may skip directory selection. This process never
+; terminates the toolbox or a game. Signal readiness and wait for normal exit.
+Function LeagueUpdateHandoff
+  ${GetParameters} $0
+  ${GetOptions} "$0" "/HKsLGTUpdate=" $1
+  ${If} ${Errors}
+    Return
+  ${EndIf}
+  ${GetOptions} "$0" "/HKsLGTPackage=" $LeagueUpdatePackage
+  ${If} $LeagueUpdatePackage != "keep"
+  ${AndIf} $LeagueUpdatePackage != "delete"
+    Goto handoffFailed
+  ${EndIf}
+  ${StdUtils.TestParameter} $2 "updated"
+  ${If} $2 != "true"
+  ${OrIf} $LeagueIncompleteScopes != 0
+    Goto handoffFailed
+  ${EndIf}
+  ReadRegStr $2 SHCTX "${INSTALL_REGISTRY_KEY}" "InstallLocation"
+  ${If} $2 == ""
+  ${OrIf} $2 != $INSTDIR
+    Goto handoffFailed
+  ${EndIf}
+  IfFileExists "$INSTDIR\MaxGameStudioLeagueToolbox.exe" 0 handoffFailed
+  ; Synchronize only. Never request process termination rights.
+  System::Call 'kernel32::OpenProcess(i 0x100000, i 0, i r1) p.r2'
+  ${If} $2 P= 0
+    Goto handoffFailed
+  ${EndIf}
+  System::Call 'kernel32::OpenEventW(i 2, i 0, w "Local\HKsLGT.Update.$1") p.r3'
+  StrCpy $4 -1
+  ${If} $3 P<> 0
+    System::Call 'kernel32::SetEvent(p r3) i.r5'
+    System::Call 'kernel32::CloseHandle(p r3)'
+    ${If} $5 != 0
+      System::Call 'kernel32::WaitForSingleObject(p r2, i 30000) i.r4'
+    ${EndIf}
+  ${EndIf}
+  System::Call 'kernel32::CloseHandle(p r2)'
+  ${If} $4 == 0
+    Return
+  ${EndIf}
+  handoffFailed:
+    MessageBox MB_ICONEXCLAMATION "无法完成一键更新。安装包已保留，请退出工具箱后手动打开安装包。"
+    SetErrorLevel 2
+    Quit
+FunctionEnd
+
+Function LeagueStartToolbox
+  ${If} $LeagueInstallComplete == "1"
+    StrCpy $1 ""
+    ${If} $LeagueUpdatePackage != ""
+      StrCpy $1 "--updated"
+    ${EndIf}
+    ${StdUtils.ExecShellAsUser} $0 "$INSTDIR\MaxGameStudioLeagueToolbox.exe" "open" "$1"
+  ${EndIf}
+FunctionEnd
+
+Function LeagueFinishPre
+  ${If} $LeagueUpdatePackage != ""
+    ${If} $LeagueInstallComplete == "1"
+      ${If} $LeagueUpdatePackage == "delete"
+        Call LeagueCleanup
+      ${EndIf}
+      Call LeagueStartToolbox
+    ${EndIf}
+    Abort
+  ${EndIf}
+FunctionEnd
+
+Function LeagueCleanup
+  ${If} $LeagueInstallComplete != "1"
+    Return
+  ${EndIf}
+  ${If} ${UAC_IsInnerInstance}
+    !insertmacro UAC_AsUser_Call Function LeagueCleanupAsUser ${UAC_SYNCREGISTERS}
+  ${Else}
+    Call LeagueCleanupAsUser
+  ${EndIf}
+  ${If} $R7 != 0
+    MessageBox MB_ICONINFORMATION "工具箱已安装，无法自动清理本次安装包。请在向导退出后手动删除。"
+  ${EndIf}
+FunctionEnd
+
+; NSIS holds the running setup open until exit. Keep the original user's helper
+; alive only long enough to dispose of the file it opened before we exited.
+Function LeagueCleanupAsUser
+  StrCpy $R7 -1
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\finish-installer.ps1" "${MGS_LEAGUE_FINISH}"
+  System::Call 'kernel32::GetCurrentProcessId() i.r2'
+  System::Call 'kernel32::CreateEventW(p 0, i 0, i 0, w "Local\HKsLGT.Cleanup.$2") p.r3'
+  ${If} $3 P= 0
+    Return
+  ${EndIf}
+  StrCpy $0 "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+  IfFileExists "$0" +2 0
+  StrCpy $0 "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
+  ClearErrors
+  Exec '"$0" -WindowStyle Hidden -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\finish-installer.ps1" -InstallerPid $2 -ReadyEvent "Local\HKsLGT.Cleanup.$2"'
+  ${IfNot} ${Errors}
+    System::Call 'kernel32::WaitForSingleObject(p r3, i 45000) i.R7'
+  ${EndIf}
+  System::Call 'kernel32::CloseHandle(p r3)'
+FunctionEnd
+!endif
+
 Function LeagueRunForUser
   StrCpy $R1 $LeagueProgramPath
   StrCpy $R2 $LeagueDataPath
@@ -229,6 +355,14 @@ FunctionEnd
 
 Function LeagueDataPage
   StrCpy $LeagueProgramPath $INSTDIR
+  !ifdef MGS_LEAGUE_NATIVE_PACKAGE
+    Call LeagueUpdateHandoff
+    ${If} $LeagueUpdatePackage != ""
+      ; Keep the registered program and existing data locator. The install
+      ; section still validates ownership and the complete payload.
+      Abort
+    ${EndIf}
+  !endif
   StrCpy $LeagueDeferUserData "0"
   ${If} $installMode == "all"
   ${AndIfNot} ${UAC_IsInnerInstance}
@@ -480,5 +614,8 @@ FunctionEnd
     SetErrorLevel 2
     Abort
   ${EndIf}
+  !ifdef MGS_LEAGUE_NATIVE_PACKAGE
+    StrCpy $LeagueInstallComplete "1"
+  !endif
 !macroend
 !endif

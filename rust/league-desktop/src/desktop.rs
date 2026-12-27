@@ -276,12 +276,23 @@ async fn update_call(
                 .map_err(|error| error.to_string())?;
             Ok(json!(check))
         }
-        ("openDownload", [Value::String(version)]) => {
+        ("openDownload", [Value::String(version)])
+        | ("installUpdate", [Value::String(version), Value::Bool(_)]) => {
             let directory = window
                 .app_handle()
                 .path()
                 .download_dir()
                 .map_err(|_| "无法访问系统下载目录。".to_owned())?;
+            if let [_, Value::Bool(cleanup)] = args {
+                updater
+                    .install(version, &directory, *cleanup)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                // The validated installer holds a wait handle for this process. Exit through
+                // Tauri, including the tray and auxiliary windows, before it replaces files.
+                window.app_handle().exit(0);
+                return Ok(Value::Null);
+            }
             let path = updater
                 .download(version, &directory)
                 .await

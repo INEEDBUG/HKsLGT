@@ -14,7 +14,7 @@ use windows_sys::Win32::{
     Storage::FileSystem::GetDriveTypeW,
     System::{
         Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE},
-        Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ},
+        Registry::{RegGetValueW, HKEY, HKEY_CURRENT_USER, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ},
         WindowsProgramming::DRIVE_FIXED,
     },
     UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
@@ -164,14 +164,18 @@ fn wide(value: impl AsRef<OsStr>) -> Vec<u16> {
 }
 
 fn registry_string(key: &str, name: &str) -> Option<String> {
+    read_registry_string(HKEY_CURRENT_USER, key, name)
+}
+
+pub(crate) fn read_registry_string(hive: HKEY, key: &str, name: &str) -> Option<String> {
     let key = wide(key);
     let name = wide(name);
     let mut units = vec![0u16; 32_768];
     let mut bytes = (units.len() * size_of::<u16>()) as u32;
-    // Read only the named current-user value into the buffer advertised in bytes.
+    // Read only the named value into the buffer advertised in bytes.
     let status = unsafe {
         RegGetValueW(
-            HKEY_CURRENT_USER,
+            hive,
             key.as_ptr(),
             name.as_ptr(),
             RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
@@ -187,7 +191,7 @@ fn registry_string(key: &str, name: &str) -> Option<String> {
     String::from_utf16(&units[..end]).ok()
 }
 
-fn open_executable(executable: &Path, args: Option<&str>) -> io::Result<()> {
+pub(crate) fn open_executable(executable: &Path, args: Option<&str>) -> io::Result<()> {
     let directory = wide(executable.parent().expect("an absolute executable has a parent"));
     let executable = wide(executable);
     let verb = wide("open");

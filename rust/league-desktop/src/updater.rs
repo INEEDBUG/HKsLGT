@@ -43,6 +43,8 @@ pub(super) enum CheckError {
     Checksum,
     Storage,
     DestinationExists,
+    NotInstalled,
+    InstallerStart,
     Busy,
     NoVerifiedUpdate,
 }
@@ -61,6 +63,12 @@ impl fmt::Display for CheckError {
             Self::Checksum => f.write_str("League 安装包校验和不匹配。"),
             Self::Storage => f.write_str("无法保存 League 安装包到下载目录。"),
             Self::DestinationExists => f.write_str("下载目录已有同名文件，请移开原文件后重试。"),
+            Self::NotInstalled => {
+                f.write_str("无法确认当前工具箱的安装目录，请选择「仅下载」后手动安装。")
+            }
+            Self::InstallerStart => {
+                f.write_str("安装程序未就绪，工具箱将保持打开。可重试或从下载目录手动安装。")
+            }
             Self::Busy => f.write_str("League 更新检查正在进行。"),
             Self::NoVerifiedUpdate => f.write_str("请重新检查 League 更新后下载。"),
         }
@@ -137,24 +145,150 @@ impl LeagueUpdater {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(_) => return Err(CheckError::Storage),
         }
-        let client = client_builder()
-            .redirect(Policy::custom(|attempt| {
-                if release_redirect_allowed(attempt.previous(), attempt.url()) {
-                    attempt.follow()
-                } else {
-                    attempt.stop()
-                }
-            }))
-            .timeout(DOWNLOAD_TIMEOUT)
-            .build()
-            .map_err(|_| CheckError::Configuration)?;
-        let response = release_request(&client, &offer.update.url)
-            .send()
-            .await
-            .map_err(request_error)?;
-        save_download(response, offer, &destination).await?;
+        download_offer(offer, &destination).await?;
         Ok(destination)
     }
+
+    pub(super) async fn install(
+        &self,
+        version: &str,
+        directory: &Path,
+        cleanup: bool,
+    ) -> Result<(), CheckError> {
+        let mut verified = self.verified.try_lock().map_err(|_| CheckError::Busy)?;
+        let offer = verified
+            .as_ref()
+            .filter(|offer| offer.update.version == version)
+            .ok_or(CheckError::NoVerifiedUpdate)?;
+        let scope = install_scope()?;
+        let destination = directory.join(&offer.filename);
+        // A prior download (e.g. after a cancelled Windows prompt) may be reused only
+        // after verifying its actual bytes again. Never overwrite an existing file.
+        match destination.symlink_metadata() {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                download_offer(offer, &destination).await?;
+            }
+            Err(_) => return Err(CheckError::Storage),
+        }
+        let file = lock_installer(&destination, offer)?;
+        tauri::async_runtime::spawn_blocking(move || {
+            let _keep_locked = file;
+            start_update(&destination, scope, cleanup)
+        })
+        .await
+        .map_err(|_| CheckError::InstallerStart)??;
+        *verified = None;
+        Ok(())
+    }
+}
+
+async fn download_offer(offer: &DownloadOffer, destination: &Path) -> Result<(), CheckError> {
+    let client = client_builder()
+        .redirect(Policy::custom(|attempt| {
+            if release_redirect_allowed(attempt.previous(), attempt.url()) {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        }))
+        .timeout(DOWNLOAD_TIMEOUT)
+        .build()
+        .map_err(|_| CheckError::Configuration)?;
+    let response = release_request(&client, &offer.update.url)
+        .send()
+        .await
+        .map_err(request_error)?;
+    save_download(response, offer, destination).await
+}
+
+fn install_scope() -> Result<&'static str, CheckError> {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+
+    const KEY: &str = r"Software\b1d9ab62-895c-574e-a779-36d3f2ee3611";
+    let location =
+        |hive| crate::client_launchers::read_registry_string(hive, KEY, "InstallLocation");
+    let exe = std::env::current_exe().map_err(|_| CheckError::NotInstalled)?;
+    registered_scope(
+        &exe,
+        location(HKEY_CURRENT_USER),
+        location(HKEY_LOCAL_MACHINE),
+    )
+}
+
+fn registered_scope(
+    exe: &Path,
+    user: Option<String>,
+    machine: Option<String>,
+) -> Result<&'static str, CheckError> {
+    let matches = |root: &str| {
+        let target = Path::new(root.trim_matches('"')).join("MaxGameStudioLeagueToolbox.exe");
+        exe.as_os_str().eq_ignore_ascii_case(target.as_os_str())
+    };
+    match (user.as_deref(), machine.as_deref()) {
+        (Some(root), _) if matches(root) => Ok("/currentuser"),
+        // The all-users installer can retire a separate per-user installation.
+        // Never make that migration on behalf of a one-click update.
+        (None, Some(root)) if matches(root) => Ok("/allusers"),
+        _ => Err(CheckError::NotInstalled),
+    }
+}
+
+fn lock_installer(path: &Path, offer: &DownloadOffer) -> Result<std::fs::File, CheckError> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ};
+
+    // Deny writes and renames through shell launch and the installer's acknowledgement.
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(|_| CheckError::Storage)?;
+    let metadata = file.metadata().map_err(|_| CheckError::Storage)?;
+    if !metadata.is_file()
+        || metadata.len() > INSTALLER_LIMIT
+        || path.file_name() != Some(offer.filename.as_ref())
+    {
+        return Err(CheckError::DestinationExists);
+    }
+    verify_installer(offer, &mut file)?;
+    Ok(file)
+}
+
+fn start_update(path: &Path, scope: &str, cleanup: bool) -> Result<(), CheckError> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::{GetLastError, ERROR_ALREADY_EXISTS, WAIT_OBJECT_0},
+        System::Threading::{CreateEventW, WaitForSingleObject},
+    };
+
+    let pid = std::process::id();
+    let name: Vec<_> = format!("Local\\HKsLGT.Update.{pid}\0")
+        .encode_utf16()
+        .collect();
+    // Only a live request in this session can start an automatic upgrade. A denied
+    // UAC prompt, failed preflight or arbitrary double-click must not close the app.
+    let ready = unsafe {
+        let raw = CreateEventW(std::ptr::null(), 0, 0, name.as_ptr());
+        if raw.is_null() {
+            return Err(CheckError::InstallerStart);
+        }
+        let exists = GetLastError() == ERROR_ALREADY_EXISTS;
+        let event = OwnedHandle::from_raw_handle(raw);
+        if exists {
+            return Err(CheckError::Busy);
+        }
+        event
+    };
+    let choice = if cleanup { "delete" } else { "keep" };
+    let args = format!("--updated {scope} /HKsLGTUpdate={pid} /HKsLGTPackage={choice}");
+    crate::client_launchers::open_executable(path, Some(&args))
+        .map_err(|_| CheckError::InstallerStart)?;
+    if unsafe { WaitForSingleObject(ready.as_raw_handle(), 60_000) } != WAIT_OBJECT_0 {
+        return Err(CheckError::InstallerStart);
+    }
+    Ok(())
 }
 
 fn client_builder() -> ClientBuilder {

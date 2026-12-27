@@ -1026,50 +1026,339 @@ test('the main window handles caption gestures without animated WebView2 drag re
   }
 })
 
-test('checks through Rust and downloads only the checked version from the native updater', async () => {
+function nativeUpdateButton() {
   const renderer = createNativeRendererConfig({}, stagedSource, outDir).plugins[0]
   const component = readFileSync(new URL('../LeagueUpdateButton.vue', import.meta.url), 'utf8')
   const filename = join(stagedSource, 'src/renderer/src-main-window/views/league-overview/LeagueUpdateButton.vue')
-  const native = renderer.transform(component, filename)?.code ?? component
-  assert.doesNotMatch(native, /\bfetch\(|:href=|league-update'/)
-  assert.match(native, /@click="openDownload"/)
-
-  const scripts = [...native.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)]
+  const native = renderer.transform(component, filename).code
+  const [state, setup] = [...native.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)]
     .map(([, script]) => script.replace(/^import .*$/gm, ''))
-    .join('\n')
-  const script = stripTypeScriptTypes(scripts, { mode: 'transform' })
+  const script = stripTypeScriptTypes(`${state}
+    function instantiateButton(
+      onMounted, onBeforeUnmount, defineProps, useAppCommonStore, useSelfUpdateStore,
+      useInstance, AkariIpcRenderer
+    ) {
+      ${setup}
+      return {
+        check, openDownload, openInstallConfirmation, cancelInstall, confirmInstall,
+        status, update, action, actionError, confirmationVersion, deleteInstaller,
+        setAutomaticEnabled, setAutomaticCleanup, automatic, preferenceError
+      }
+    }
+  `, { mode: 'transform' })
+  return { native, script }
+}
+
+const automaticPreferencesKey = 'hkslgt.toolbox.update.preferences'
+
+function automaticUpdateStorage(saved = null) {
+  let raw = saved === null ? null : JSON.stringify(saved)
+  return {
+    getItem(key) {
+      assert.equal(key, automaticPreferencesKey)
+      return raw
+    },
+    setItem(key, value) {
+      assert.equal(key, automaticPreferencesKey)
+      raw = value
+    }
+  }
+}
+
+function mountUpdateButtons(call, {
+  storage = automaticUpdateStorage(),
+  setTimer = () => 1,
+  clearTimer = () => {}
+} = {}) {
+  const { script } = nativeUpdateButton()
   const createButton = new Function(
-    'ref', 'shallowRef', 'computed', 'onMounted', 'useAppCommonStore', 'useSelfUpdateStore',
-    'useInstance', 'AkariIpcRenderer', `${script}\nreturn { check, openDownload, status, update }`
+    'ref', 'computed', 'localStorage', 'setInterval', 'clearInterval',
+    `${script}\nreturn instantiateButton`
+  )(
+    (value) => ({ value }),
+    (getter) => ({ get value() { return getter() } }),
+    storage, setTimer, clearTimer
   )
-  const ref = (value) => ({ value })
+  return (autoCheckUpdates) => {
+    let mounted
+    const button = createButton(
+      (callback) => { mounted = callback },
+      () => {},
+      () => {},
+      () => ({ settings: { locale: 'zh-CN' } }),
+      () => ({ settings: { autoCheckUpdates } }),
+      () => ({ call }),
+      {}
+    )
+    mounted()
+    return button
+  }
+}
+
+test('native update button offers a confirmation and an independent download action', () => {
+  const { native } = nativeUpdateButton()
+  assert.doesNotMatch(native, /\bfetch\(|:href=|league-update'/)
+  assert.match(native, /type="primary"[\s\S]*?@click="openInstallConfirmation"/)
+  assert.match(native, /@click="openDownload"/)
+  assert.match(native, /@click="confirmInstall"/)
+  assert.match(native, /@click="cancelInstall"/)
+  assert.match(native, /v-model:checked="deleteInstaller"/)
+  assert.match(native, /一键更新/)
+  assert.match(native, /仅下载/)
+  assert.match(native, /更新成功后删除本次安装包/)
+})
+
+test('the native overview opts into the automatic update controls', () => {
+  const renderer = createNativeRendererConfig({}, stagedSource, outDir).plugins[0]
+  const overview = readFileSync(new URL('../LeagueOverview.vue', import.meta.url), 'utf8')
+  const filename = join(stagedSource, 'src/renderer/src-main-window/views/league-overview/LeagueOverview.vue')
+  assert.match(renderer.transform(overview, filename).code, /<LeagueUpdateButton show-automatic-options \/>/)
+  const { native } = nativeUpdateButton()
+  assert.match(native, /v-if="showAutomaticOptions"/)
+  assert.match(native, /@update:value="setAutomaticEnabled"/)
+  assert.match(native, /@update:checked="setAutomaticCleanup"/)
+})
+
+test('startup and manual checks do not install, and download only uses the checked version', async () => {
   const calls = []
-  let mounted
-  let availableVersion = '1.0.0-beta.10'
-  const makeButton = (autoCheckUpdates) => createButton(
-    ref, ref, (getter) => getter, (callback) => { mounted = callback },
-    () => ({ settings: { locale: 'zh-CN' } }), () => ({ settings: { autoCheckUpdates } }),
-    () => ({ async call(...args) {
-      calls.push(args)
-      if (args[1] === 'check') return { availableVersion }
-    } }), {}
-  )
-  const button = makeButton(false)
-  mounted()
+  const availableVersion = '1.0.1-beta.3'
+  const mountButton = mountUpdateButtons(async (...args) => {
+    calls.push(args)
+    if (args[1] === 'check') return { availableVersion }
+  })
+  const button = mountButton(false)
+  await button.confirmInstall()
+  await button.openDownload()
   assert.deepEqual(calls, [])
+
+  const automatic = mountButton(true)
+  mountButton(true)
+  await new Promise(setImmediate)
+  assert.equal(automatic.update.value, availableVersion)
+  assert.equal(button.update.value, availableVersion)
+  assert.equal(automatic.confirmationVersion.value, null)
+  assert.deepEqual(calls, [['league-update-main', 'check']])
+
   await button.check()
-  assert.equal(button.update.value, '1.0.0-beta.10')
+  assert.deepEqual(calls, [
+    ['league-update-main', 'check'],
+    ['league-update-main', 'check']
+  ])
   await button.openDownload()
   assert.deepEqual(calls, [
     ['league-update-main', 'check'],
-    ['league-update-main', 'openDownload', '1.0.0-beta.10']
+    ['league-update-main', 'check'],
+    ['league-update-main', 'openDownload', availableVersion]
   ])
+})
 
-  availableVersion = null
-  const automatic = makeButton(true)
-  mounted()
+test('confirms only the checked version, resets deletion consent on cancel, and prevents duplicates', async () => {
+  const availableVersion = '1.0.1-beta.3'
+  for (const shouldDelete of [false, true]) {
+    const calls = []
+    const installation = Promise.withResolvers()
+    const mountButton = mountUpdateButtons(async (...args) => {
+      calls.push(args)
+      if (args[1] === 'check') return { availableVersion }
+      return installation.promise
+    })
+    const button = mountButton(false)
+    const otherButton = mountButton(false)
+    await button.check()
+
+    button.openInstallConfirmation()
+    assert.equal(button.confirmationVersion.value, availableVersion)
+    assert.equal(button.deleteInstaller.value, false)
+    button.deleteInstaller.value = true
+    button.cancelInstall()
+    await button.confirmInstall()
+    assert.equal(button.confirmationVersion.value, null)
+    assert.deepEqual(calls, [['league-update-main', 'check']])
+
+    button.openInstallConfirmation()
+    assert.equal(button.deleteInstaller.value, false)
+    button.deleteInstaller.value = shouldDelete
+    const pending = button.confirmInstall()
+    await button.confirmInstall()
+    button.cancelInstall()
+    assert.equal(button.confirmationVersion.value, availableVersion)
+    otherButton.openInstallConfirmation()
+    assert.equal(otherButton.confirmationVersion.value, null)
+    await otherButton.check()
+    await otherButton.openDownload()
+    assert.deepEqual(calls, [
+      ['league-update-main', 'check'],
+      ['league-update-main', 'installUpdate', availableVersion, shouldDelete]
+    ])
+    installation.resolve()
+    await pending
+    assert.equal(button.action.value, 'installing')
+  }
+})
+
+test('an install failure leaves the checked update available for retry or manual download', async () => {
+  const availableVersion = '1.0.1-beta.3'
+  const calls = []
+  const button = mountUpdateButtons(async (...args) => {
+    calls.push(args)
+    if (args[1] === 'check') return { availableVersion }
+    if (args[1] === 'installUpdate') throw new Error('installation rejected')
+  })(false)
+  await button.check()
+  button.openInstallConfirmation()
+  await button.confirmInstall()
+  assert.equal(button.action.value, null)
+  assert.equal(button.actionError.value, 'install')
+  assert.equal(button.confirmationVersion.value, null)
+  assert.equal(button.update.value, availableVersion)
+
+  await button.openDownload()
+  assert.equal(button.actionError.value, null)
+  button.openInstallConfirmation()
+  await button.confirmInstall()
+  assert.deepEqual(calls, [
+    ['league-update-main', 'check'],
+    ['league-update-main', 'installUpdate', availableVersion, false],
+    ['league-update-main', 'openDownload', availableVersion],
+    ['league-update-main', 'installUpdate', availableVersion, false]
+  ])
+})
+
+test('startup stays quiet when no update is available and manual checks report current or failed', async () => {
+  let checkFails = false
+  const automatic = mountUpdateButtons(async () => {
+    if (checkFails) throw new Error('check failed')
+    return { availableVersion: null }
+  })(true)
   await new Promise(setImmediate)
-  assert.equal(calls.length, 3)
   assert.equal(automatic.status.value, 'idle')
   assert.equal(automatic.update.value, null)
+  await automatic.check()
+  assert.equal(automatic.status.value, 'current')
+  checkFails = true
+  await automatic.check()
+  assert.equal(automatic.status.value, 'error')
+})
+
+test('explicit opt-in checks immediately, installs without confirmation, and uses a single timer', async () => {
+  const calls = []
+  const availableVersion = '1.0.1-beta.3'
+  const response = Promise.withResolvers()
+  const timers = []
+  const storage = automaticUpdateStorage()
+  const mountButton = mountUpdateButtons(async (...args) => {
+    calls.push(args)
+    if (args[1] === 'check') return response.promise
+  }, {
+    storage,
+    setTimer: (callback, delay) => timers.push({ callback, delay })
+  })
+  const button = mountButton(false)
+  assert.equal(button.automatic.value.enabled, false)
+  assert.equal(button.automatic.value.deleteInstaller, false)
+  button.setAutomaticCleanup(true)
+  assert.deepEqual(calls, [])
+  button.setAutomaticEnabled(true)
+  const second = mountButton(false)
+  assert.equal(timers.length, 1)
+  assert.equal(timers[0].delay, 4 * 60 * 60 * 1000)
+  await timers[0].callback()
+  assert.deepEqual(calls, [['league-update-main', 'check']])
+  response.resolve({ availableVersion })
+  await new Promise(setImmediate)
+  assert.equal(button.confirmationVersion.value, null)
+  assert.equal(second.confirmationVersion.value, null)
+  assert.deepEqual(calls, [
+    ['league-update-main', 'check'],
+    ['league-update-main', 'installUpdate', availableVersion, true]
+  ])
+  const saved = JSON.parse(storage.getItem(automaticPreferencesKey))
+  assert.equal(saved.enabled, true)
+  assert.equal(saved.deleteInstaller, true)
+  assert.equal(saved.attempt.version, availableVersion)
+})
+
+test('persisted opt-in starts a check on launch and opting out stops the timer and pending install', async () => {
+  const calls = []
+  const cleared = []
+  const response = Promise.withResolvers()
+  const storage = automaticUpdateStorage({ enabled: true, deleteInstaller: true, attempt: null })
+  let tick
+  const mountButton = mountUpdateButtons(async (...args) => {
+    calls.push(args)
+    return response.promise
+  }, {
+    storage,
+    setTimer: (callback) => { tick = callback; return 1 },
+    clearTimer: (timer) => cleared.push(timer)
+  })
+  const button = mountButton(false)
+  assert.deepEqual(calls, [['league-update-main', 'check']])
+  button.setAutomaticEnabled(false)
+  response.resolve({ availableVersion: '1.0.1-beta.3' })
+  await new Promise(setImmediate)
+  await tick()
+  assert.deepEqual(cleared, [1])
+  assert.deepEqual(calls, [['league-update-main', 'check']])
+  const reopened = mountUpdateButtons(async (...args) => { calls.push(args) }, { storage })(false)
+  assert.equal(reopened.automatic.value.enabled, false)
+  assert.equal(reopened.automatic.value.deleteInstaller, true)
+  assert.deepEqual(calls, [['league-update-main', 'check']])
+})
+
+test('periodic updates respect persisted backoff and explicit manual retry can still install', async () => {
+  const calls = []
+  const availableVersion = '1.0.1-beta.3'
+  const saved = { enabled: true, deleteInstaller: true, attempt: { version: availableVersion, at: Date.now() } }
+  let tick
+  const button = mountUpdateButtons(async (...args) => {
+    calls.push(args)
+    if (args[1] === 'check') return { availableVersion }
+  }, {
+    storage: automaticUpdateStorage(saved),
+    setTimer: (callback) => { tick = callback; return 1 }
+  })(false)
+  await new Promise(setImmediate)
+  await tick()
+  assert.deepEqual(calls, [
+    ['league-update-main', 'check'],
+    ['league-update-main', 'check']
+  ])
+  button.openInstallConfirmation()
+  await button.confirmInstall()
+  assert.deepEqual(calls.at(-1), ['league-update-main', 'installUpdate', availableVersion, false])
+
+  saved.attempt.at -= 25 * 60 * 60 * 1000
+  mountUpdateButtons(async (...args) => {
+    calls.push(args)
+    if (args[1] === 'check') return { availableVersion }
+  }, { storage: automaticUpdateStorage(saved) })(false)
+  await new Promise(setImmediate)
+  assert.deepEqual(calls.at(-1), ['league-update-main', 'installUpdate', availableVersion, true])
+})
+
+test('a storage failure cannot enable automatic updates or start an unrecorded attempt', async () => {
+  const calls = []
+  const availableVersion = '1.0.1-beta.3'
+  const storage = automaticUpdateStorage()
+  const setItem = storage.setItem
+  storage.setItem = () => { throw new Error('storage unavailable') }
+  const button = mountUpdateButtons(async (...args) => {
+    calls.push(args)
+    if (args[1] === 'check') return { availableVersion }
+  }, { storage })(false)
+  button.setAutomaticEnabled(true)
+  assert.deepEqual(calls, [])
+  assert.equal(button.automatic.value.enabled, false)
+  assert.equal(button.preferenceError.value, true)
+
+  setItem(automaticPreferencesKey, JSON.stringify({ enabled: true, deleteInstaller: false }))
+  const reopened = mountUpdateButtons(async (...args) => {
+    calls.push(args)
+    if (args[1] === 'check') return { availableVersion }
+  }, { storage })(false)
+  await new Promise(setImmediate)
+  assert.deepEqual(calls, [['league-update-main', 'check']])
+  assert.equal(reopened.automatic.value.enabled, true)
+  assert.equal(reopened.preferenceError.value, true)
 })
