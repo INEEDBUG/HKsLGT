@@ -1,6 +1,6 @@
 [package]
 name = "maxgamestudio-league-desktop"
-version = "1.0.1-beta.7"
+version = "1.0.1-beta.8"
 edition = "2021"
 license-file = "../../LICENSE"
 publish = false

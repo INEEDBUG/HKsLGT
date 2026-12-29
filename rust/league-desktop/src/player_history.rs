@@ -14,12 +14,13 @@ const MAX_DATE_MS: u64 = 8_640_000_000_000_000; // JavaScript Date limit.
 pub(super) enum RecentMatchPage {
     Search,
     Live,
+    LiveShort,
 }
 
 impl RecentMatchPage {
     pub(super) const fn size(self) -> usize {
         match self {
-            Self::Search => 20,
+            Self::Search | Self::LiveShort => 20,
             Self::Live => 50,
         }
     }
@@ -181,12 +182,13 @@ impl MatchHistoryResponse {
 }
 
 impl LiveMatchHistoryResponse {
+    #[cfg(test)]
     pub(super) fn project_live_self(
         self,
         target: &Puuid,
         shard: &PlayerSearchShard,
     ) -> Option<Vec<LiveRecentMatch>> {
-        self.project_live(target, shard, None)
+        self.project_live(target, shard, None, RecentMatchPage::Live)
     }
 
     pub(super) fn project_live(
@@ -194,11 +196,12 @@ impl LiveMatchHistoryResponse {
         target: &Puuid,
         shard: &PlayerSearchShard,
         expected_account: Option<u64>,
+        page: RecentMatchPage,
     ) -> Option<Vec<LiveRecentMatch>> {
         let games = self.games.games;
         if !same_shard(&self.platform_id, shard)
             || !account_matches(self.account_id, expected_account)
-            || games.len() > RecentMatchPage::Live.size()
+            || games.len() > page.size()
         {
             return None;
         }

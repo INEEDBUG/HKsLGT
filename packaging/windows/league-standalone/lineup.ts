@@ -22,7 +22,21 @@ export type LiveSelf = {
   summonerLevel?: number
   ranked: Rank | null
   recentAram: RecentGame[] | null
+  historyStatus?: 'ready' | 'short' | 'timeout' | 'busy' | 'limited' | 'unverified' | 'unavailable'
 }
+
+// A verified empty history is complete. Mastery, rank or a note alone is not.
+export function teamHistoryState<T extends { key: string; id: number | null }>(
+  members: T[], profiles: Record<string, LiveSelf>, failed: Record<string, boolean>
+) {
+  const pending = members.filter(m => m.id && (profiles[m.key]?.recentAram == null || failed[m.key]))
+  return {
+    pending,
+    retry: pending.length > 0 && pending.every(m => failed[m.key]),
+    scrollable: !pending.length && members.some(m => (profiles[m.key]?.recentAram?.length ?? 0) > 5)
+  }
+}
+
 export type MatchRow = {
   championId: number
   kills?: number; deaths?: number; assists?: number

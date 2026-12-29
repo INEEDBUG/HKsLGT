@@ -223,6 +223,9 @@ struct HistoryRequests {
     peer_mastery: usize,
     score_reads: usize,
     peer_pages: usize,
+    peer_short_pages: usize,
+    fail_peer_history: bool,
+    short_peer_history_only: bool,
     profiles: usize,
     details: usize,
     timelines: usize,
@@ -468,8 +471,13 @@ impl HistoryFixture {
                     "summonerLevel":108,"privacy":"PUBLIC"})))
             }
             "/lol-match-history/v1/products/lol/10000000-0000-4000-8000-000000000002/matches" => {
-                if !path.ends_with("endIndex=49") { return None; }
+                let short = path.ends_with("?begIndex=0&endIndex=19");
+                if !short && !path.ends_with("?begIndex=0&endIndex=49") { return None; }
                 requests.peer_pages += 1;
+                if short { requests.peer_short_pages += 1; }
+                if requests.fail_peer_history || (!short && requests.short_peer_history_only) {
+                    return Some((503, json!({"message":"Temporary match service outage"})));
+                }
                 Some((200,json!({"platformId":"HN1","accountId":43,"games":{"games":[game(KIWI_GAME,true)]}})))
             }
             "/lol-champion-mastery/v1/10000000-0000-4000-8000-000000000002/champion-mastery" => {
@@ -533,6 +541,9 @@ impl HistoryFixture {
             }
             GAMES if path.ends_with("endIndex=49") => {
                 requests.pages += 1;
+                if requests.fail {
+                    return Some((429, json!({"message":"Temporary rate limit"})));
+                }
                 let games = (FIRST_GAME..FIRST_GAME + 50).rev()
                     .map(|id| game(id, false)).collect::<Vec<_>>();
                 Some((200, json!({"accountId":42,"platformId":"HN1","games":{"games":games}})))
@@ -2147,6 +2158,48 @@ pub(super) async fn check(app: &AppHandle) {
         "switching tabs and restoring from the tray must not repeat mastery reads");
     assert_eq!(server.history.requests.lock().unwrap().peer_pages, 1);
     println!("HKSLGT_LIVE_CARDS_OK: own and verified peer history, score, details, cache and tray");
+    server.history.requests.lock().unwrap().fail = true;
+    main.eval("document.querySelector('.live-lineup .mine .card-read').click()").unwrap();
+    check_renderer(&main, r#"!!document.querySelector('.live-lineup .mine [data-history-size="50"]') &&
+        document.querySelector('.live-lineup .mine').textContent.includes('Refresh failed')"#,
+        "a rate-limited refresh retains the acknowledged history", || {}).await;
+    {
+        let mut r = server.history.requests.lock().unwrap();
+        assert_eq!(r.pages, before_pages + 2, "do not retry a rate limit");
+        r.fail = false;
+        r.fail_peer_history = true;
+    }
+    server.scene.lock().unwrap().live_game_data.as_mut().unwrap()["gameId"] = json!(83);
+    runtime.sample_fixture(app, &client).await;
+    check_renderer(&main, r#"!document.querySelector('.live-lineup .enemy .mastery-open') &&
+        !!document.querySelector('.live-lineup .enemy .team-read')"#,
+        "the next match starts with fresh cards", || {}).await;
+    main.eval("document.querySelector('.live-lineup .enemy .team-read').click()").unwrap();
+    check_renderer(&main, r#"(() => {
+        const team = document.querySelector('.live-lineup .enemy')
+        return team.querySelector('.mastery-open') && team.querySelector('.tagged') &&
+          team.textContent.includes('History service busy') && !team.querySelector('[data-recent]') &&
+          !team.querySelector('.ready') && !!team.querySelector('.team-read:not(:disabled)')
+    })()"#, "keep mastery and a team retry when the history service is unavailable", || {}).await;
+    {
+        let mut r = server.history.requests.lock().unwrap();
+        assert_eq!((r.peer_pages, r.peer_short_pages), (3, 1));
+        r.fail_peer_history = false;
+        r.short_peer_history_only = true;
+    }
+    main.eval("document.querySelector('.live-lineup .enemy .team-read').click()").unwrap();
+    check_renderer(&main, r#"(() => {
+        const team = document.querySelector('.live-lineup .enemy')
+        return team.querySelector('[data-recent]') && team.querySelector('.tagged') &&
+          team.querySelector('.history-short') && !team.querySelector('.team-read')
+    })()"#, "recover the verified peer from a short page after retry", || {}).await;
+    {
+        let r = server.history.requests.lock().unwrap();
+        assert_eq!((r.peer_pages, r.peer_short_pages), (5, 2));
+        assert_eq!(r.peer_mastery, before_peer_mastery + 3);
+        assert_eq!(r.pages, before_pages + 2, "peer retry must not read self history");
+    }
+    println!("HKSLGT_LIVE_HISTORY_RECOVERY_OK: failed history with mastery, team retry and shorter page");
     server.scene.lock().unwrap().phase = "None";
     runtime.sample_fixture(app, &client).await;
     check_surface(&main, true, false).await;

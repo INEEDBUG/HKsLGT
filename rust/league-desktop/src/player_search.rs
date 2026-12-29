@@ -57,12 +57,19 @@ pub(super) struct PublicLivePlayer {
     pub(super) player: Puuid,
     pub(super) game_name: String,
     pub(super) summoner_level: u32,
-    pub(super) recent_aram: Option<Vec<LiveRecentMatch>>,
+    pub(super) recent_aram: LiveHistory,
+}
+
+pub(super) enum LiveHistory {
+    Ready(Vec<LiveRecentMatch>),
+    Short(Vec<LiveRecentMatch>),
+    Missing,
+    Unavailable(LcuError),
 }
 
 struct LookupResult {
     profile: PlayerSearchResult,
-    live_recent: Option<Vec<LiveRecentMatch>>,
+    live_recent: Option<LiveHistory>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -347,7 +354,7 @@ impl LcuTransport {
                     player: Puuid::parse(&profile.puuid)?,
                     game_name: profile.game_name,
                     summoner_level: profile.summoner_level,
-                    recent_aram: live_recent,
+                    recent_aram: live_recent?,
                 })
             },
         ))
@@ -414,21 +421,16 @@ impl LcuTransport {
         let remaining = history_deadline.saturating_duration_since(Instant::now());
         let mut live_recent = None;
         if public_live {
-            if !remaining.is_zero() && may_request_history(own, &puuid, &verified.privacy) {
-                live_recent = self
-                    .read_recent_matches::<LiveMatchHistoryResponse>(
-                        target,
-                        &puuid,
-                        RecentMatchPage::Live,
-                        remaining.min(LIVE_HISTORY_READ_TIMEOUT),
-                    )
-                    .await
-                    .and_then(|reply| reply.project_live(&puuid, shard, account));
+            if may_request_history(own, &puuid, &verified.privacy) {
+                live_recent = Some(
+                    self.read_live_history(target, &puuid, shard, account, history_deadline)
+                        .await,
+                );
             }
         } else {
             let mut history = RecentAramHistory::Unavailable;
             if !remaining.is_zero() && may_request_history(own, &puuid, &verified.privacy) {
-                if let Some(reply) = self
+                if let Ok(Some(reply)) = self
                     .read_recent_matches::<MatchHistoryResponse>(
                         target,
                         &puuid,
@@ -453,15 +455,56 @@ impl LcuTransport {
         target: &LcuTarget<'_>,
         own: &Puuid,
         shard: &PlayerSearchShard,
-    ) -> Option<Vec<LiveRecentMatch>> {
-        self.read_recent_matches::<LiveMatchHistoryResponse>(
+    ) -> LiveHistory {
+        self.read_live_history(
             target,
             own,
-            RecentMatchPage::Live,
-            LIVE_HISTORY_READ_TIMEOUT,
+            shard,
+            None,
+            Instant::now() + OPTIONAL_LOOKUP_DEADLINE,
         )
         .await
-        .and_then(|reply| reply.project_live_self(own, shard))
+    }
+
+    // Share one deadline across both attempts. Only a failed transport or an
+    // oversized page can trigger a smaller read, never a failed identity check.
+    async fn read_live_history(
+        &self,
+        target: &LcuTarget<'_>,
+        player: &Puuid,
+        shard: &PlayerSearchShard,
+        account: Option<u64>,
+        deadline: Instant,
+    ) -> LiveHistory {
+        let mut page = RecentMatchPage::Live;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return LiveHistory::Unavailable(LcuError::Timeout);
+            }
+            let result = self
+                .read_recent_matches::<LiveMatchHistoryResponse>(
+                    target,
+                    player,
+                    page,
+                    remaining.min(LIVE_HISTORY_READ_TIMEOUT),
+                )
+                .await;
+            match result {
+                Ok(Some(reply)) => {
+                    return match reply.project_live(player, shard, account, page) {
+                        Some(games) if matches!(page, RecentMatchPage::LiveShort) => {
+                            LiveHistory::Short(games)
+                        }
+                        Some(games) => LiveHistory::Ready(games),
+                        None => LiveHistory::Unavailable(LcuError::InvalidPayload),
+                    };
+                }
+                Ok(None) => return LiveHistory::Missing,
+                Err(error) if allow_short_page(page, error) => page = RecentMatchPage::LiveShort,
+                Err(error) => return LiveHistory::Unavailable(error),
+            }
+        }
     }
 
     async fn read_recent_matches<T: DeserializeOwned>(
@@ -470,7 +513,7 @@ impl LcuTransport {
         player: &Puuid,
         page: RecentMatchPage,
         timeout: Duration,
-    ) -> Option<T> {
+    ) -> Result<Option<T>, LcuError> {
         self.read_player_endpoint(
             target,
             PlayerRead::RecentMatches {
@@ -480,8 +523,6 @@ impl LcuTransport {
             },
         )
         .await
-        .ok()
-        .flatten()
     }
 
     fn player_request(&self, target: &LcuTarget<'_>, endpoint: PlayerRead<'_>) -> RequestBuilder {
@@ -535,7 +576,7 @@ impl LcuTransport {
                 ..
             } => HISTORY_BODY_LIMIT,
             PlayerRead::RecentMatches {
-                page: RecentMatchPage::Live,
+                page: RecentMatchPage::Live | RecentMatchPage::LiveShort,
                 ..
             } => LIVE_HISTORY_BODY_LIMIT,
         };
@@ -557,6 +598,17 @@ impl LcuTransport {
         }
         decode_body(&body)
     }
+}
+
+fn allow_short_page(page: RecentMatchPage, error: LcuError) -> bool {
+    matches!(page, RecentMatchPage::Live)
+        && matches!(
+            error,
+            LcuError::Timeout
+                | LcuError::Transport
+                | LcuError::ResponseTooLarge
+                | LcuError::UnexpectedStatus(500 | 502 | 503 | 504)
+        )
 }
 
 #[cfg(test)]

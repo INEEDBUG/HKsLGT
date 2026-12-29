@@ -119,6 +119,33 @@ fn live_history_keeps_completed_rows_and_keeps_analysis_identity_private() {
 }
 
 #[test]
+fn short_live_pages_enforce_the_same_identity_and_a_smaller_bound() {
+    let project_short = |games: Vec<Value>, account: u64| {
+        let reply: LiveMatchHistoryResponse = serde_json::from_value(json!({
+            "platformId": "HN10", "accountId": account, "games": {"games": games}
+        }))
+        .unwrap();
+        reply.project_live(
+            &Puuid::parse(PLAYER).unwrap(),
+            &shard_from_platform("HN10").unwrap(),
+            Some(42),
+            RecentMatchPage::LiveShort,
+        )
+    };
+    let row = game(88, 1_768_971_183_246, "KIWI");
+    assert!(project_short(vec![], 42).unwrap().is_empty());
+    assert_eq!(project_short(vec![row.clone()], 42).unwrap().len(), 1);
+    assert!(project_short(vec![row.clone(); 21], 42).is_none());
+    assert!(project_short(vec![row.clone()], 43).is_none());
+    let mut wrong = row.clone();
+    wrong["platformId"] = json!("HN1");
+    assert!(project_short(vec![wrong], 42).is_none());
+    let mut other = row;
+    other["participantIdentities"][1]["player"]["puuid"] = json!(OTHER);
+    assert!(project_short(vec![other], 42).is_none());
+}
+
+#[test]
 fn live_history_reads_one_page_of_fifty_and_deduplicates_after_sorting() {
     let rows = (1..=50u64)
         .rev()

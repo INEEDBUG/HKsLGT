@@ -708,14 +708,24 @@ async fn check_second_opening_pick(
         assert_eq!(actions[1][0]["completed"], true);
     }
     runtime.sample_fixture(app, client).await;
-    second_draft_portraits(
-        aux,
-        55,
-        136,
-        false,
-        "the same Mini reads back the selected hero and bench while the ReadyCheck flow still lags",
-    )
-    .await;
+    let (_, state) = runtime.fields(crate::lcu::aux_activity::NAMESPACE, "state")
+        .unwrap().unwrap();
+    assert_eq!(state["view"]["selectionActionable"], false);
+    second_draft_portraits(aux, 55, 136, true,
+        "the second draft's verified bench unlocks while ReadyCheck still lags").await;
+    check_renderer(aux, r#"(() => {
+        const card = document.querySelector('.bench [data-champion-id="136"]')
+        return card?.tabIndex === 0 && getComputedStyle(card).cursor !== 'not-allowed'
+    })()"#, "the verified second-round bench is keyboard and pointer accessible", || {}).await;
+    assert_selection_write_blocked(aux, &server, "leaveGame", json!([]),
+        "the bench handoff does not unlock other controls").await;
+    assert_forged_swap_blocked(aux, &server, 22,
+        "the new bench cannot accept the previous game's hero").await;
+    click_and_read_swap(app, client, aux, &lagging_flow, 136, "second draft ReadyCheck handoff").await;
+    second_draft_portraits(aux, 136, 55, true, "the previous champion returned to the bench").await;
+    click_and_read_swap(app, client, aux, &lagging_flow, 55, "second draft swap back").await;
+    second_draft_portraits(aux, 55, 136, true, "the same Mini follows a second swap").await;
+    println!("HKSLGT_SECOND_BENCH_PASS: two clicks, two verified swaps with ReadyCheck still lagging");
     assert_eq!(aux.hwnd().unwrap(), hwnd);
     println!("HKSLGT_SECOND_OPENING_PICK_PASS: three active cards, one verified PATCH and decoded readback in the same Mini");
 }
@@ -1968,6 +1978,8 @@ pub(super) async fn check(app: &AppHandle) {
             ("POST".to_owned(), format!("{BENCH_SWAP}55")),
             ("POST".to_owned(), format!("{BENCH_SWAP}136")),
             ("POST".to_owned(), format!("{BENCH_SWAP}55")),
+            ("POST".to_owned(), format!("{BENCH_SWAP}136")),
+            ("POST".to_owned(), format!("{BENCH_SWAP}55")),
             ("PATCH".to_owned(), REPLACEMENT_CARD_PICK.to_owned()),
             ("POST".to_owned(), format!("{BENCH_SWAP}55")),
             ("POST".to_owned(), format!("{BENCH_SWAP}55")),
@@ -2020,5 +2032,5 @@ pub(super) async fn check(app: &AppHandle) {
         "the actual queue caption did not skip a displayed second: {whole_seconds:?}"
     );
     assert_eq!(aux.hwnd().unwrap(), hwnd);
-    println!("HKSLGT_CONSECUTIVE_KIWI_PASS: same Mini, six manual and one automatic verified bench swaps with decoded client readback, no stale or forged writes; displayed seconds {whole_seconds:?} over {span:.0}ms");
+    println!("HKSLGT_CONSECUTIVE_KIWI_PASS: same Mini, eight manual and one automatic verified bench swaps with decoded client readback, no stale or forged writes; displayed seconds {whole_seconds:?} over {span:.0}ms");
 }

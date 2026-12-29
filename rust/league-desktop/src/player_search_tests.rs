@@ -158,6 +158,7 @@ fn history_reads_use_the_verified_player_and_separate_fixed_pages() {
     for (page, end, timeout) in [
         (RecentMatchPage::Search, 19, HISTORY_READ_TIMEOUT),
         (RecentMatchPage::Live, 49, LIVE_HISTORY_READ_TIMEOUT),
+        (RecentMatchPage::LiveShort, 19, LIVE_HISTORY_READ_TIMEOUT),
     ] {
         let request = transport
             .player_request(
@@ -181,4 +182,26 @@ fn history_reads_use_the_verified_player_and_separate_fixed_pages() {
         assert!(may_request_history(&own, &own, privacy));
     }
     assert!(may_request_history(&own, &player, "PUBLIC"));
+}
+
+#[test]
+fn only_a_transient_or_oversized_live_page_can_trigger_one_short_read() {
+    for error in [
+        LcuError::Timeout,
+        LcuError::Transport,
+        LcuError::ResponseTooLarge,
+        LcuError::UnexpectedStatus(503),
+    ] {
+        assert!(allow_short_page(RecentMatchPage::Live, error));
+        assert!(!allow_short_page(RecentMatchPage::LiveShort, error));
+        assert!(!allow_short_page(RecentMatchPage::Search, error));
+    }
+    for error in [
+        LcuError::InvalidPayload,
+        LcuError::AuthenticationRejected,
+        LcuError::UnexpectedStatus(404),
+        LcuError::UnexpectedStatus(429),
+    ] {
+        assert!(!allow_short_page(RecentMatchPage::Live, error));
+    }
 }

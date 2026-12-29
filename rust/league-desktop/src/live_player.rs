@@ -4,7 +4,7 @@ use super::{
     live_details::LiveParticipantExtras,
     live_mastery::ChampionMastery,
     live_performance::Performance,
-    player_search::{PlayerSearchShard, Puuid},
+    player_search::{LiveHistory, PlayerSearchShard, Puuid},
     LcuError, LcuTarget, LcuTransport,
 };
 use futures_util::future::join;
@@ -80,6 +80,21 @@ fn solo_rank(data: &Value) -> Option<LiveRank<'_>> {
     })
 }
 
+fn with_history(mut card: Value, history: LiveHistory) -> (Value, Option<Vec<LiveRecentMatch>>) {
+    let (status, games) = match history {
+        LiveHistory::Ready(rows) => ("ready", Some(rows)),
+        LiveHistory::Short(rows) => ("short", Some(rows)),
+        LiveHistory::Unavailable(LcuError::Timeout) => ("timeout", None),
+        LiveHistory::Unavailable(LcuError::UnexpectedStatus(429)) => ("limited", None),
+        LiveHistory::Unavailable(LcuError::UnexpectedStatus(500..=599)) => ("busy", None),
+        LiveHistory::Unavailable(LcuError::InvalidPayload) => ("unverified", None),
+        LiveHistory::Missing | LiveHistory::Unavailable(_) => ("unavailable", None),
+    };
+    card["historyStatus"] = json!(status);
+    card["recentAram"] = json!(&games);
+    (card, games)
+}
+
 impl LcuTransport {
     async fn read_live_card_extras(
         &self,
@@ -110,11 +125,10 @@ impl LcuTransport {
             self.read_live_self_aram(target, &own, shard),
         )
         .await;
-        Ok((
+        Ok(with_history(
             json!({
                 "ranked": rank.as_ref().and_then(solo_rank),
                 "mastery": mastery,
-                "recentAram": &recent,
             }),
             recent,
         ))
@@ -139,9 +153,8 @@ impl LcuTransport {
             "summonerLevel": public.summoner_level,
             "ranked": rank.as_ref().and_then(solo_rank),
             "mastery": mastery,
-            "recentAram": &public.recent_aram,
         });
-        Ok(((card, public.recent_aram), public.player.0))
+        Ok((with_history(card, public.recent_aram), public.player.0))
     }
 }
 

@@ -84,6 +84,7 @@ pub(crate) enum AuxActivity {
 pub(crate) enum AuxSelectionAccess {
     Controls,
     FirstCard,
+    BenchSwap,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -118,6 +119,7 @@ pub(crate) struct AuxView {
     pub(crate) local_player_cell_id: Option<i64>,
     pub(crate) local_actions: Vec<LocalDraftAction>,
     pub(crate) selection_actionable: bool,
+    pub(crate) bench_swap_actionable: bool,
     pub(crate) first_pick_action_id: Option<u64>,
     #[serde(skip)]
     pub(crate) ready_round: u64,
@@ -354,6 +356,17 @@ impl AuxActivity {
             return Self::Unconfirmed;
         }
         let config = config.filter(|_| !in_selection);
+        // The phase endpoint and ChampSelect can advance before the gameflow
+        // session leaves ReadyCheck. Keep its identity for bench swaps only.
+        let same_ready_game = mismatched_phase.is_some_and(|ready| {
+            ready.phase == "ReadyCheck"
+                && select_game.is_some()
+                && game_id(ready) == select_game
+                && ready.queue_id().and_then(AramMode::from_queue_id).is_some()
+                && QueueIdentity::from_lcu(None, ready.aux_game_mode()) != QueueIdentity::Other
+                && compatible_ids(ready.queue_id(), draft_queue)
+                && ready.game_data.as_ref().is_some_and(|data| data.is_custom_game == Some(false))
+        });
         let flow = match mismatched_phase {
             Some(old) if opening_ready_handoff => Some(old),
             Some(old)
@@ -488,6 +501,7 @@ impl AuxActivity {
             local_player_cell_id: None,
             local_actions: Vec::new(),
             selection_actionable: false,
+            bench_swap_actionable: false,
             first_pick_action_id: None,
             ready_round: observed.ready_round,
             numbered_draft_confirmed: false,
@@ -637,6 +651,15 @@ impl AuxActivity {
                 }
             }
             view.bench_enabled = select["benchEnabled"] == true;
+            // A verified finalization bench must not grant permission for skins,
+            // rerolls, dodging or automation while the full session is lagging.
+            view.bench_swap_actionable = view.bench_enabled && view.champion_id.is_some()
+                && (view.selection_actionable || (same_ready_game
+                    && owns_live_bench && !observed.presentation_only
+                    && cell.is_some() && cell == roster_cell
+                    && same_pick() && game_mode.is_some()
+                    && view.timer_phase.as_deref() == Some("FINALIZATION")
+                    && has_selection_time(select)));
         } else {
             if config.is_some() {
                 view.party_size = lobby
@@ -708,6 +731,7 @@ impl AuxView {
         match access {
             AuxSelectionAccess::Controls => self.selection_actionable,
             AuxSelectionAccess::FirstCard => self.first_pick_action_id.is_some(),
+            AuxSelectionAccess::BenchSwap => self.bench_swap_actionable,
         }
     }
 
@@ -723,6 +747,10 @@ impl AuxView {
         }
         match access {
             AuxSelectionAccess::Controls => self.game_id == original.game_id,
+            AuxSelectionAccess::BenchSwap => {
+                self.game_id == original.game_id && self.ready_round == original.ready_round
+                    && self.champion_id == original.champion_id
+            }
             AuxSelectionAccess::FirstCard => {
                 self.first_pick_action_id == original.first_pick_action_id
                     && self.ready_round == original.ready_round
@@ -1427,6 +1455,79 @@ mod tests {
         }
         select["gameId"] = json!(902);
         assert!(observe("ReadyCheck",&select).view().is_none());
+    }
+
+    #[test]
+    fn ready_handoff_only_unlocks_the_verified_current_bench() {
+        let ready = json!({"phase":"ReadyCheck","gameData":{"gameId":8522,"isCustomGame":false,
+            "queue":{"id":2400,"gameMode":"KIWI"}}});
+        let draft = json!({
+            "gameId":8522,"queueId":2400,"localPlayerCellId":0,"isCustomGame":false,
+            "myTeam":[{"cellId":0,"puuid":"owner","championId":55}],
+            "benchEnabled":true,"benchChampions":[{"championId":136}],
+            "timer":{"phase":"FINALIZATION","adjustedTimeLeftInPhase":4600}
+        });
+        let observe = |flow: &Value, select: &Value, current, event| {
+            let flow: GameflowSession = serde_json::from_value(flow.clone()).unwrap();
+            AuxActivity::project_observed("ChampSelect", Some(&flow), None, None,
+                AuxSelectionObservation {
+                    session: Some(select), current_champion: current, player: Some("owner"),
+                    presentation_only: event, retired_game_ids: [Some(8521), None], ready_round: 2,
+                    ..Default::default()
+                })
+        };
+        let result = observe(&ready, &draft, Some(55), false);
+        let original = result.view().unwrap();
+        let swap = AuxSelectionAccess::BenchSwap;
+        assert!(original.allows_selection(swap));
+        assert!(!original.allows_selection(AuxSelectionAccess::Controls));
+        assert!(!original.allows_selection(AuxSelectionAccess::FirstCard));
+        let mut shared = ready.clone();
+        shared["gameData"]["queue"]["gameMode"] = json!("ARAM");
+        assert!(observe(&shared, &draft, Some(55), false).view().unwrap().allows_selection(swap));
+        let mut synchronized = ready.clone();
+        synchronized["phase"] = json!("ChampSelect");
+        let synced = observe(&synchronized, &draft, Some(55), false);
+        let mut fresh = synced.view().unwrap().clone();
+        assert!(fresh.confirms_selection(original, swap));
+        fresh.ready_round += 1;
+        assert!(!fresh.confirms_selection(original, swap));
+        fresh.ready_round -= 1;
+        fresh.champion_id = Some(22);
+        assert!(!fresh.confirms_selection(original, swap));
+
+        let blocked = |state: AuxActivity| {
+            assert!(!state.view().is_some_and(|v| v.allows_selection(swap)), "{state:?}");
+        };
+        // A known retired flow may be discarded in favor of a verified new
+        // draft. A selection that itself belongs to a retired game must fail.
+        let mut stale = ready.clone();
+        stale["gameData"]["gameId"] = json!(8521);
+        let replacement = observe(&stale, &draft, Some(55), false);
+        assert!(replacement.view().unwrap().selection_actionable);
+        blocked(observe(&ready, &draft, None, false));
+        blocked(observe(&ready, &draft, Some(22), false));
+        blocked(observe(&ready, &draft, Some(55), true));
+        for (field, value) in [
+            ("/gameData/gameId", json!(0)),
+            ("/gameData/gameId", json!(8523)), ("/gameData/queue/id", json!(450)),
+            ("/gameData/queue/gameMode", json!("CLASSIC")),
+            ("/gameData/isCustomGame", json!(true)),
+        ] {
+            let mut wrong = ready.clone();
+            *wrong.pointer_mut(field).unwrap() = value;
+            blocked(observe(&wrong, &draft, Some(55), false));
+        }
+        for (field, value) in [
+            ("/myTeam/0/puuid", json!("someone-else")), ("/localPlayerCellId", json!(2)),
+            ("/timer/phase", json!("BAN_PICK")), ("/timer/adjustedTimeLeftInPhase", json!(0)),
+            ("/benchEnabled", json!(false)), ("/gameId", json!(0)), ("/gameId", json!(8521)),
+            ("/isCustomGame", json!(true)),
+        ] {
+            let mut wrong = draft.clone();
+            *wrong.pointer_mut(field).unwrap() = value;
+            blocked(observe(&ready, &wrong, Some(55), false));
+        }
     }
 
     #[test]

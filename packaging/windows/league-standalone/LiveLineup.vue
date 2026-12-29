@@ -80,11 +80,13 @@
             <button type="button" class="team-read" v-if="loadingSide === index" @click="stopQueue">
               {{ english ? 'Stop loading' : '停止加载' }}
             </button>
-            <button type="button" v-else-if="team.members.some(m => m.id && !profiles[m.key])"
-              class="team-read" :disabled="!!loadingKey" @click="readMembers(team.members, index)">
-              <NIcon :component="ChartLine" />{{ english ? 'Load team history' : '加载本队战绩' }}
+            <button type="button" v-else-if="teamHistory[index].pending.length"
+              class="team-read" :disabled="!!loadingKey" @click="readMembers(teamHistory[index].pending, index)">
+              <NIcon :component="teamHistory[index].retry ? Renew : ChartLine" />
+              {{ teamHistory[index].retry ? (english ? 'Retry history' : '重试未读战绩') : (english ? 'Load team history' : '加载本队战绩') }}
+              <span v-if="teamHistory[index].retry">({{ teamHistory[index].pending.length }})</span>
             </button>
-            <small class="ready" v-else>{{ english ? 'Scroll for more games' : '卡片内滚动查看更多' }}</small>
+            <small class="ready" v-else-if="teamHistory[index].scrollable">{{ english ? 'Scroll for more games' : '卡片内滚动查看更多' }}</small>
           </template>
         </template>
         <PlayerInfoCard v-for="member in team.members" :key="member.key" :puuid="member.key"
@@ -105,6 +107,9 @@
             <p v-if="cards[member.key].analysis && failed[member.key]" role="status">
               {{ english ? 'Refresh failed · showing previous games' : '刷新失败，保留上次记录' }}
             </p>
+            <small v-else-if="!boardMode && profiles[member.key]?.historyStatus === 'short'" class="history-short">
+              {{ english ? 'Last 20 games checked' : '仅查询了最近 20 场' }}
+            </small>
             <div v-if="member.spells.length || cards[member.key].name !== member.name || cards[member.key].rank || (boardMode && member.score)" class="context-line">
               <span v-if="cards[member.key].name !== member.name">{{ member.name }}</span>
               <span class="roles-label" v-if="cards[member.key].rank">{{ roleText(member) }}</span>
@@ -183,10 +188,7 @@
               <small v-else-if="board" class="missing">{{ english ? 'Score not matched' : '记分板未匹配' }}</small>
             </template>
             <p v-else-if="loadingKey === member.key" role="status">{{ english ? 'Loading…' : '正在读取战绩…' }}</p>
-            <p v-else-if="failed[member.key]" role="status">
-              {{ member.self ? (english ? 'History unavailable' : '暂时无法读取战绩') :
-                (english ? 'Public history unavailable' : '暂无可查看的公开战绩') }}
-            </p>
+            <p v-else-if="failed[member.key]" role="status">{{ historyError(member.key) }}</p>
             <p v-else-if="profiles[member.key]">{{ english ? 'No recent ARAM games' : '近期没有大乱斗记录' }}</p>
           </template>
         </PlayerInfoCard>
@@ -316,7 +318,7 @@ import { useLeagueClientStore } from '@renderer-shared/shards/league-client/stor
 import PlayerNote from './PlayerNote.vue'
 import ChampionMasteryModal from '@main-window/views/player-tabs/components/player-tab/widgets/ChampionMasteryModal.vue'
 import { ChampionMasteryContent } from '@renderer-shared/components/champion-analysis'
-import { championUsage, analyzeLineup, rankText, roleLabels, gameLabel, displayGroups, type LiveAnalysis, type LiveReply, type MatchDetail, type MatchRow, type LiveCard, type RecentGame, type NativeLineup, type Role, type Board, type LiveSelf } from './lineup'
+import { championUsage, analyzeLineup, rankText, roleLabels, gameLabel, displayGroups, teamHistoryState, type LiveAnalysis, type LiveReply, type MatchDetail, type MatchRow, type LiveCard, type RecentGame, type NativeLineup, type Role, type Board, type LiveSelf } from './lineup'
 
 const props = defineProps<{ lineup: NativeLineup; english: boolean }>()
 const client = useLeagueClientStore()
@@ -348,6 +350,8 @@ const boardMode = ref(false)
 const rolesOpen = ref(false)
 const columns = { kills: ['击杀','K'], deaths: ['死亡','D'], assists: ['助攻','A'], cs: ['补刀','CS'] }
 const stats = computed(() => analyzeLineup(props.lineup, client.gameData.champions, props.english, board.value))
+const teamHistory = computed(() => stats.value.teams.map(team =>
+  teamHistoryState(team.members, profiles.value, failed.value)))
 const scale = computed(() => Math.max(1, ...stats.value.teams.map(t => t.members.length)))
 const selfId = computed(() => {
   const local = props.lineup.local
@@ -438,9 +442,20 @@ function canRead(member: Member) {
   return !!(gameId.value && selfId.value && member.id && (member.self || !streamer.value))
 }
 function readLabel(member: Member) {
+  if (failed.value[member.key]) return props.english ? 'Retry ' + member.name + ' history' : '重试读取' + member.name + '的战绩'
   const loaded = profiles.value[member.key]
   const verb = loaded ? (props.english ? 'Refresh' : '刷新') : (props.english ? 'Load' : '查看')
   return verb + ' ' + member.name + (props.english ? ' history' : ' 战绩')
+}
+function historyError(key: string) {
+  const en = props.english
+  switch (profiles.value[key]?.historyStatus) {
+    case 'timeout': return en ? 'History timed out. Retry.' : '战绩读取超时，请重试'
+    case 'busy': return en ? 'History service busy. Try later.' : '战绩服务繁忙，请稍后重试'
+    case 'limited': return en ? 'Too many requests. Try later.' : '请求过于频繁，请稍后重试'
+    case 'unverified': return en ? 'Could not verify match data' : '战绩数据暂时无法核实'
+    default: return en ? 'History unavailable. Try later.' : '战绩暂不可用，请稍后重试'
+  }
 }
 function showBoard() {
   if (boardMode.value) return
@@ -537,10 +552,9 @@ async function readMembers(members: Member[], side?: number) {
   try {
     for (const member of members) {
       if (token !== queue || document.hidden || !active) break
-      if (!canRead(member) || (side !== undefined && profiles.value[member.key])) continue
+      if (!canRead(member)) continue
       const key = member.key
       loadingKey.value = key
-      failed.value[key] = false
       try {
         const tickets = activeTickets()
         const { analysis: next, ...info } = member.self
@@ -558,7 +572,7 @@ async function readMembers(members: Member[], side?: number) {
         } else if ((info.ranked || info.mastery) && !profiles.value[key]) {
           profiles.value = { ...profiles.value, [key]: info }
         }
-        if (!info.recentAram) failed.value[key] = true
+        failed.value[key] = info.recentAram == null
       } catch {
         if (token === queue) failed.value[key] = true
       }

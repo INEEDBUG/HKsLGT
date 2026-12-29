@@ -716,6 +716,18 @@ test('Mini actions wait for current activity, send scoped payloads once and surf
   assert.equal(await pick, true)
   assert.equal(activity.pending.value, false)
   activity.view.value.firstPickActionId = null
+  activity.view.value.benchSwapActionable = true
+  assert.equal(activity.selectionBlocked.value, true)
+  for (const action of [['leaveGame'], ['chooseChampion', 22, true], ['selectSkin', 22001], ['reroll']]) {
+    assert.equal(await activity.run(...action), false)
+  }
+  const swap = activity.run('swapBenchChampion', 103)
+  assert.equal(activity.pending.value, true)
+  assert.equal(await activity.run('swapBenchChampion', 103), false)
+  resolveCall(null)
+  assert.equal(await swap, true)
+  activity.view.value.benchSwapActionable = false
+  assert.equal(await activity.run('swapBenchChampion', 103), false)
   activity.view.value.selectionActionable = true
   assert.equal(await activity.run('chooseChampion', 22, true), false)
   fail = true
@@ -726,6 +738,7 @@ test('Mini actions wait for current activity, send scoped payloads once and surf
   assert.equal(await charity, true)
   assert.deepEqual(calls, [
     ['aux-activity-main', 'chooseChampion', 22, false],
+    ['aux-activity-main', 'swapBenchChampion', 103],
     ['aux-activity-main', 'selectSkin', 22001],
     ['aux-activity-main', 'charityReroll']
   ])

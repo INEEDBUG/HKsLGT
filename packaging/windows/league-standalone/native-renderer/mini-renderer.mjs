@@ -152,7 +152,7 @@ const resources = useGameResourceProvider()`]
     ['v-for="_i of Math.max(10 - combinedChampions.length, 0)"\n          class="size-8 rounded-sm', 'v-for="_i of Math.max(10 - combinedChampions.length, 0)"\n          aria-hidden="true"\n          class="mini-empty-slot size-8 rounded-sm'],
     [scopedClient[0], `import { useNativeAuxClient, useNativeAuxActivity, useNativeAramBalance } from '${MINI_ACTIVITY_MODULE}'
 import MiniChampionReference from '${MINI_CHAMPION_REFERENCE_MODULE}'`],
-    ['const lcs = useLeagueClientStore()', 'const lcs = useNativeAuxClient()\nconst { view, chinese, pending, selectionBlocked, run } = useNativeAuxActivity()\nconst cardBlocked = computed(() => lcs.champSelect.currentChampion ? selectionBlocked.value : view.value?.firstPickActionId == null)\nuseNativeAramBalance()'],
+    ['const lcs = useLeagueClientStore()', 'const lcs = useNativeAuxClient()\nconst { view, chinese, pending, selectionBlocked, run } = useNativeAuxActivity()\nconst cardBlocked = computed(() => lcs.champSelect.currentChampion ? view.value?.benchSwapActionable !== true : view.value?.firstPickActionId == null)\nuseNativeAramBalance()'],
     ["import { LeagueClientRenderer } from '@renderer-shared/shards/league-client'\n", ''],
     ['const lc = useInstance(LeagueClientRenderer)\n', ''],
     ['class="size-9 cursor-default rounded-full', 'class="current-champion size-9 cursor-default rounded-full'],

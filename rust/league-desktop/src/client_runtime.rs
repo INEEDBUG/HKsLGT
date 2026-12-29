@@ -1302,7 +1302,7 @@ impl ClientRuntime {
         expected: &AuxView,
         access: AuxSelectionAccess,
     ) -> bool {
-        if access == AuxSelectionAccess::FirstCard
+        if access != AuxSelectionAccess::Controls
             && self.ready_round(client.instance).number != expected.ready_round
         {
             return false;
@@ -1514,7 +1514,7 @@ impl ClientRuntime {
                 let champion_id = aux_champion_arg(&args[0])?;
                 let (client, generation, original) = self.aux_snapshot()?;
                 let fresh = self
-                    .fresh_aux_selection(client, generation, original, AuxSelectionAccess::Controls)
+                    .fresh_aux_selection(client, generation, original, AuxSelectionAccess::BenchSwap)
                     .await?;
                 let action = validate_bench_swap(&fresh, champion_id)?;
                 self.apply_aux_selection_action(&fresh, action).await?;
@@ -1566,7 +1566,7 @@ impl ClientRuntime {
         action: AuxChampSelectAction,
     ) -> Result<u64, String> {
         let _writer = self.selection_writes.lock().await;
-        if fresh.access == AuxSelectionAccess::FirstCard
+        if fresh.access != AuxSelectionAccess::Controls
             && self.ready_round(fresh.client.instance).number != fresh.original.ready_round
         {
             return Err("当前对局已变化，请重新查看状态。".into());
@@ -2986,6 +2986,11 @@ fn validate_bench_swap(
     fresh: &FreshAuxSelection,
     champion_id: u32,
 ) -> Result<AuxChampSelectAction, String> {
+    if (!fresh.original.selection_actionable || !fresh.current.selection_actionable)
+        && (!fresh.original.bench.contains(&champion_id) || !fresh.current.bench.contains(&champion_id))
+    {
+        return Err("备战席已变化，请重新查看。".into());
+    }
     let phase = fresh.current.timer_phase.as_deref();
     let phase_allows_swap = phase == Some("FINALIZATION")
         || (phase == Some("BAN_PICK") && fresh.current.allow_subset_champion_picks);

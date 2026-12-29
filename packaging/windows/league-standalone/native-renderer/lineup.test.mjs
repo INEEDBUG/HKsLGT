@@ -1,6 +1,28 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { championUsage, analyzeLineup, rankText, displayGroups, gameLabel } from '../lineup.ts'
+import { championUsage, analyzeLineup, rankText, displayGroups, gameLabel, teamHistoryState } from '../lineup.ts'
+
+test('mastery without history is retriable, while a verified empty page is complete', () => {
+  const members = ['me', 'peer', 'empty', 'ready', 'new'].map(key => ({ id: 22, key }))
+  members.push({ id: null, key: 'unknown' })
+  const profiles = {
+    me: { recentAram: null, mastery: [{ championId: 22 }] },
+    peer: { recentAram: null, ranked: {} },
+    empty: { recentAram: [] },
+    ready: { recentAram: Array(50).fill({}) }
+  }
+  const failures = { me: true, peer: true }
+  const state = teamHistoryState(members, profiles, failures)
+  assert.deepEqual(state.pending.map(m => m.key), ['me', 'peer', 'new'])
+  assert.equal(state.retry, false)
+  const retry = teamHistoryState(members.slice(0, 4), profiles, failures)
+  assert.deepEqual(retry.pending.map(m => m.key), ['me', 'peer'])
+  assert.equal(retry.retry, true)
+  assert.equal(retry.scrollable, false)
+  assert.equal(teamHistoryState([members[2]], profiles, {}).scrollable, false)
+  assert.equal(teamHistoryState([members[3]], profiles, {}).scrollable, true)
+  assert.equal(teamHistoryState([members[3]], profiles, { ready: true }).retry, true)
+})
 
 const catalog = {
   22: { name: '艾希', roles: ['marksman', 'Support'] },
