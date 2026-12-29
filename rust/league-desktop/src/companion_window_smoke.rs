@@ -84,8 +84,10 @@ fn champ_select_opens_real_windows() {
         .map(|fixture| fixture.root.clone())
         .unwrap_or_else(|| mini_client.root.clone());
     runtime.use_fixture_transport(fixture_root);
+    runtime.set_score_fixture_port(mini_client.port);
     let app = tauri::Builder::default()
         .any_thread()
+        .manage(super::webview_activity::WindowActivity::default())
         .manage(profile)
         .manage(runtime)
         .manage(mini_client)

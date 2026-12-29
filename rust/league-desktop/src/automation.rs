@@ -111,6 +111,7 @@ impl Automation {
             self.phase = phase.to_owned();
             self.reset_work();
             self.can_schedule = false;
+            self.friends = Value::Null;
             if phase != "Matchmaking" {
                 self.search = SearchClock::default();
             }
@@ -168,7 +169,7 @@ impl Automation {
             .and_then(|(_, deadline, _)| deadline.checked_duration_since(now))
     }
 
-    fn plan(&mut self, now: Instant, messages: bool) -> Option<Work> {
+    fn plan(&mut self, now: Instant, messages: bool, main_visible: bool) -> Option<Work> {
         let owner = self.owner.clone()?;
         let opt = &self.settings;
         let lobby = self.phase == "Lobby";
@@ -179,7 +180,8 @@ impl Automation {
                 opt["autoMatchmakingRematchStrategy"].as_str(),
                 Some("fixed-duration" | "estimated-duration")
             );
-        let friends = self.watch || (lobby && !self.selected.is_empty());
+        // Only the lobby can display the picker. Scheduled invites still run in the tray.
+        let friends = lobby && ((self.watch && main_visible) || !self.selected.is_empty());
         let room =
             rematch || (lobby && (friends || invites || opt["autoSkipLeaderEnabled"] == true));
         let rejoin = self.rejoin.filter(|r| now >= r.1).map(|r| r.0);
@@ -189,7 +191,7 @@ impl Automation {
         let reply =
             self.options.reply_enabled && !self.options.reply_text.trim().is_empty() && messages;
         if !reply
-            && (!friends && !room && !invites && !side && rejoin.is_none()
+            && (!room && !invites && !side && rejoin.is_none()
                 || self.last_read.is_some_and(|t| {
                     now.duration_since(t) < Duration::from_millis(750)
                         && !self
@@ -363,7 +365,8 @@ impl ClientRuntime {
                 self.configure_messages(a.owner.as_ref().filter(|_| {
                     a.options.reply_enabled && !a.options.reply_text.trim().is_empty()
                 }));
-            let Some(work) = a.plan(Instant::now(), messages) else {
+            let visible = a.watch && crate::desktop::main_visible(app);
+            let Some(work) = a.plan(Instant::now(), messages, visible) else {
                 return;
             };
             if work.owner.instance != client.instance {
@@ -624,6 +627,34 @@ impl ClientRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_visible_lobbies_or_scheduled_invites_need_the_roster() {
+        let mut a = Automation {
+            owner: Some(ChatOwner {
+                instance: ClientInstance {
+                    pid: 1,
+                    created_at: 1,
+                },
+                player: "me".into(),
+                summoner_id: None,
+            }),
+            watch: true,
+            phase: "InProgress".into(),
+            ..Default::default()
+        };
+        let now = Instant::now();
+        assert!(a.plan(now, false, true).is_none());
+        a.phase = "Lobby".into();
+        assert!(a.plan(now, false, false).is_none());
+        assert!(a.plan(now, false, true).unwrap().friends);
+        a.selected.push("friend".into());
+        assert!(
+            a.plan(now + Duration::from_secs(2), false, false)
+                .unwrap()
+                .friends
+        );
+    }
+
     #[test]
     fn penalty_belongs_to_one_search_and_incomplete_or_new_search_cannot_cancel() {
         let opts = json!({"autoMatchmakingRematchStrategy":"estimated-duration"});

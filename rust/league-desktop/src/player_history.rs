@@ -1,13 +1,29 @@
 //! Projection of the verified same-shard LCU match history for the player search result.
 
 use super::{shard_from_platform, PlayerSearchShard, Puuid};
+use crate::lcu::{live_details::LiveParticipantExtras, live_performance, LiveRecentMatch};
 use maxgamestudio_league_core::aram_queue::AramMode;
-use serde::{Deserialize, Serialize};
+use serde::{de::IgnoredAny, Deserialize, Serialize, Serializer};
+use serde_json::Value;
 use std::{cmp::Reverse, collections::HashSet};
 
-pub(super) const HISTORY_PAGE_SIZE: usize = 20;
 const DISPLAY_LIMIT: usize = 6;
 const MAX_DATE_MS: u64 = 8_640_000_000_000_000; // JavaScript Date limit.
+
+#[derive(Clone, Copy)]
+pub(super) enum RecentMatchPage {
+    Search,
+    Live,
+}
+
+impl RecentMatchPage {
+    pub(super) const fn size(self) -> usize {
+        match self {
+            Self::Search => 20,
+            Self::Live => 50,
+        }
+    }
+}
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
 #[serde(tag = "status", rename_all = "camelCase")]
@@ -19,7 +35,10 @@ pub(super) enum RecentAramHistory {
 #[derive(Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct RecentMatch {
-    game_id: String,
+    #[serde(serialize_with = "serialize_game_id")]
+    game_id: u64,
+    #[serde(skip)]
+    team_id: Option<u32>,
     game_mode: AramMode,
     started_at: u64,
     duration_seconds: u32,
@@ -28,6 +47,10 @@ pub(super) struct RecentMatch {
     kills: u32,
     deaths: u32,
     assists: u32,
+}
+
+fn serialize_game_id<S: Serializer>(game_id: &u64, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(game_id)
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -52,9 +75,23 @@ struct MatchPage {
     games: Vec<Option<HistoryGame>>,
 }
 
+// Retain the complete rows only for the on-demand live card projections.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct HistoryGame {
+pub(super) struct LiveMatchHistoryResponse {
+    platform_id: String,
+    account_id: Option<u64>,
+    games: LiveMatchPage,
+}
+
+#[derive(Deserialize)]
+struct LiveMatchPage {
+    games: Vec<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HistoryGame<P = Participant> {
     platform_id: String,
     game_mode: String,
     game_id: u64,
@@ -62,7 +99,7 @@ struct HistoryGame {
     game_duration: u32,
     end_of_game_result: Option<String>,
     participant_identities: Vec<Identity>,
-    participants: Vec<Participant>,
+    participants: Vec<P>,
 }
 
 #[derive(Deserialize)]
@@ -82,6 +119,8 @@ struct IdentityPlayer {
 struct Participant {
     participant_id: u32,
     champion_id: u32,
+    #[serde(default)]
+    team_id: Value,
     stats: ParticipantStats,
 }
 
@@ -106,13 +145,9 @@ impl MatchHistoryResponse {
         expected_account: Option<u64>,
     ) -> RecentAramHistory {
         let games = self.games.games;
-        let recorded_account = self.account_id.filter(|&id| id > 0);
-        let mismatched_account = expected_account
-            .zip(recorded_account)
-            .is_some_and(|(expected, observed)| expected != observed);
         if !same_shard(&self.platform_id, shard)
-            || mismatched_account
-            || games.len() > HISTORY_PAGE_SIZE
+            || !account_matches(self.account_id, expected_account)
+            || games.len() > RecentMatchPage::Search.size()
         {
             return RecentAramHistory::Unavailable;
         }
@@ -139,10 +174,104 @@ impl MatchHistoryResponse {
         }
         matches.sort_by_key(|game| Reverse(game.started_at));
         let mut seen = HashSet::new();
-        matches.retain(|game| seen.insert(game.game_id.clone()));
+        matches.retain(|game| seen.insert(game.game_id));
         matches.truncate(DISPLAY_LIMIT);
         RecentAramHistory::Ready { matches }
     }
+}
+
+impl LiveMatchHistoryResponse {
+    pub(super) fn project_live_self(
+        self,
+        target: &Puuid,
+        shard: &PlayerSearchShard,
+    ) -> Option<Vec<LiveRecentMatch>> {
+        self.project_live(target, shard, None)
+    }
+
+    pub(super) fn project_live(
+        self,
+        target: &Puuid,
+        shard: &PlayerSearchShard,
+        expected_account: Option<u64>,
+    ) -> Option<Vec<LiveRecentMatch>> {
+        let games = self.games.games;
+        if !same_shard(&self.platform_id, shard)
+            || !account_matches(self.account_id, expected_account)
+            || games.len() > RecentMatchPage::Live.size()
+        {
+            return None;
+        }
+
+        let mut matches = Vec::new();
+        let mut incomplete = false;
+        let mut complete_read = false;
+        for raw in games {
+            let Some(label) = raw["gameMode"].as_str().filter(|mode| !mode.is_empty()) else {
+                incomplete = true;
+                continue;
+            };
+            let Some(mode) = AramMode::from_label(label) else {
+                continue;
+            };
+            let Some((row, participant_id, raw_participant)) =
+                project_live_row(&raw, mode, target, shard)
+            else {
+                incomplete = true;
+                continue;
+            };
+            complete_read = true;
+            let win = match row.outcome {
+                MatchOutcome::Win => true,
+                MatchOutcome::Loss => false,
+                MatchOutcome::Remake | MatchOutcome::Abort => continue,
+            };
+            if !(1..100_000).contains(&row.champion_id) {
+                continue;
+            }
+            matches.push(LiveRecentMatch {
+                game_id: row.game_id,
+                team_id: row.team_id,
+                participant_id,
+                performance: live_performance::project(&raw, participant_id),
+                champion_id: row.champion_id,
+                started_at: row.started_at,
+                game_mode: row.game_mode,
+                duration_seconds: row.duration_seconds,
+                win,
+                kills: row.kills,
+                deaths: row.deaths,
+                assists: row.assists,
+                extras: LiveParticipantExtras::project(raw_participant),
+            });
+        }
+        if incomplete && !complete_read {
+            return None;
+        }
+        matches.sort_by_key(|game| Reverse(game.started_at));
+        let mut seen = HashSet::new();
+        matches.retain(|game| seen.insert(game.game_id));
+        Some(matches)
+    }
+}
+
+fn project_live_row<'a>(
+    raw: &'a Value,
+    mode: AramMode,
+    target: &Puuid,
+    shard: &PlayerSearchShard,
+) -> Option<(RecentMatch, u32, &'a Value)> {
+    let game = HistoryGame::<IgnoredAny>::deserialize(raw).ok()?;
+    let id = game.verified_participant_id(target, shard)?;
+    let raw_participant = exactly_one(
+        raw["participants"]
+            .as_array()?
+            .iter()
+            .filter(|row| row["participantId"].as_u64() == Some(u64::from(id))),
+    )?;
+    let participant = Participant::deserialize(raw_participant).ok()?;
+    let row = game.project_participant(mode, &participant)?;
+    Some((row, id, raw_participant))
 }
 
 impl HistoryGame {
@@ -152,6 +281,18 @@ impl HistoryGame {
         target: &Puuid,
         shard: &PlayerSearchShard,
     ) -> Option<RecentMatch> {
+        let id = self.verified_participant_id(target, shard)?;
+        let participant = exactly_one(
+            self.participants
+                .iter()
+                .filter(|row| row.participant_id == id),
+        )?;
+        self.project_participant(mode, participant)
+    }
+}
+
+impl<P> HistoryGame<P> {
+    fn verified_participant_id(&self, target: &Puuid, shard: &PlayerSearchShard) -> Option<u32> {
         if !same_shard(&self.platform_id, shard)
             || self.game_id == 0
             || !(1..=MAX_DATE_MS).contains(&self.game_creation)
@@ -180,17 +321,25 @@ impl HistoryGame {
         {
             return None;
         }
-        let participant = exactly_one(
-            self.participants
-                .iter()
-                .filter(|row| row.participant_id == id),
-        )?;
+        Some(id)
+    }
+
+    fn project_participant(
+        &self,
+        mode: AramMode,
+        participant: &Participant,
+    ) -> Option<RecentMatch> {
         if participant.champion_id == 0 {
             return None;
         }
         let stats = &participant.stats;
         Some(RecentMatch {
-            game_id: self.game_id.to_string(),
+            game_id: self.game_id,
+            team_id: match participant.team_id.as_u64() {
+                Some(100) => Some(100),
+                Some(200) => Some(200),
+                _ => None,
+            },
             game_mode: mode,
             started_at: self.game_creation,
             duration_seconds: self.game_duration,
@@ -201,6 +350,12 @@ impl HistoryGame {
             assists: stats.assists,
         })
     }
+}
+
+fn account_matches(recorded: Option<u64>, expected: Option<u64>) -> bool {
+    expected
+        .zip(recorded.filter(|&id| id > 0))
+        .is_none_or(|(expected, observed)| expected == observed)
 }
 
 impl ParticipantStats {

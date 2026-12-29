@@ -64,6 +64,17 @@ pub(crate) mod aux_activity;
 #[path = "player_tab_read.rs"]
 pub(crate) mod player_tab_read;
 
+#[path = "live_details.rs"]
+pub(crate) mod live_details;
+#[path = "live_performance.rs"]
+pub(crate) mod live_performance;
+#[path = "live_player.rs"]
+mod live_player;
+pub(crate) use live_player::LiveRecentMatch;
+
+#[path = "live_score.rs"]
+pub(crate) mod live_score;
+
 #[path = "lcu_post_game.rs"]
 pub(crate) mod post_game;
 
@@ -159,11 +170,33 @@ impl GameflowSession {
         if self.phase == "InProgress" && self.game_mode() != Some("CHERRY") {
             if let Some(game) = &self.game_data {
                 if let Some(lineup) = game.lineup(player) {
-                    view["lineup"] = lineup;
+                    view["lineup"] = json!(lineup);
                 }
             }
         }
         view
+    }
+
+    pub(crate) fn confirms_live_self(&self, game_id: u64, champion_id: u32, player: &str) -> bool {
+        if self.phase != "InProgress"
+            || !self
+                .aux_game_mode()
+                .is_some_and(|mode| !mode.eq_ignore_ascii_case("CHERRY"))
+            || game_id == 0
+            || !(1..100_000).contains(&champion_id)
+            || !player_search::Puuid::is_valid(player)
+        {
+            return false;
+        }
+        self.game_data
+            .as_ref()
+            .filter(|game| game.game_id == Some(game_id))
+            .and_then(|game| game.lineup(Some(player)))
+            .is_some_and(|lineup| {
+                lineup
+                    .local
+                    .is_some_and(|[side, index]| lineup.teams[side][index] == Some(champion_id))
+            })
     }
 
     pub(crate) fn aux_game_mode(&self) -> Option<&str> {
@@ -252,47 +285,113 @@ pub(crate) struct GameflowGameData {
 }
 
 impl GameflowGameData {
-    fn lineup(&self, player: Option<&str>) -> Option<Value> {
+    fn lineup(&self, player: Option<&str>) -> Option<LiveLineup> {
         fn present(id: &str) -> bool {
             !id.trim().is_empty() && id != "00000000-0000-0000-0000-000000000000"
         }
-        fn champion(member: &Value) -> Option<u64> {
-            member["championId"].as_u64().filter(|n| (1..100_000).contains(n))
+        fn id(value: &Value) -> Option<u32> {
+            u32::try_from(value.as_u64()?)
+                .ok()
+                .filter(|n| (1..100_000).contains(n))
         }
 
-        let picks = self.player_champion_selections.as_array().map_or(&[][..], Vec::as_slice);
-        let mut teams = Vec::new();
-        let mut own = Vec::new();
-        for (side, team) in [&self.team_one, &self.team_two].into_iter().enumerate() {
-            let members = team.as_array().map_or(&[][..], Vec::as_slice);
-            if members.len() > 10 {
-                return None;
-            }
-            let mut ids = Vec::new();
+        let picks = self
+            .player_champion_selections
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
+        let roster = [&self.team_one, &self.team_two]
+            .map(|team| team.as_array().map_or(&[][..], Vec::as_slice));
+        if roster.iter().any(|team| team.len() > 10) {
+            return None;
+        }
+        let mut teams = roster.map(|members| Vec::with_capacity(members.len()));
+        let mut spells = (picks.len() <= 20
+            && picks
+                .iter()
+                .any(|row| id(&row["spell1Id"]).is_some() && id(&row["spell2Id"]).is_some()))
+        .then(|| roster.map(|members| Vec::with_capacity(members.len())));
+        let mut own = None;
+        let mut duplicate_owner = false;
+        for (side, members) in roster.into_iter().enumerate() {
             for (index, member) in members.iter().enumerate() {
                 let key = member["puuid"].as_str().filter(|id| present(id));
-                if key.is_some() && key == player {
-                    own.push([side, index]);
+                if key
+                    .zip(player)
+                    .is_some_and(|(key, player)| key.eq_ignore_ascii_case(player))
+                {
+                    duplicate_owner |= own.replace([side, index]).is_some();
                 }
                 // Some sessions carry the picks separately. Never join by array order.
-                ids.push(champion(member).or_else(|| {
-                    let id = key?;
-                    let mut matches = picks.iter().filter(|p| p["puuid"].as_str() == Some(id));
-                    let pick = champion(matches.next()?)?;
-                    matches.next().is_none().then_some(pick)
-                }));
+                let member_champion = id(&member["championId"]);
+                let selection = key
+                    .filter(|_| member_champion.is_none() || spells.is_some())
+                    .and_then(|key| {
+                        let mut matches = picks.iter().filter(|row| {
+                            row["puuid"]
+                                .as_str()
+                                .is_some_and(|candidate| candidate.eq_ignore_ascii_case(key))
+                        });
+                        let pick = matches.next()?;
+                        matches.next().is_none().then_some(pick)
+                    });
+                let picked_champion = selection.and_then(|row| id(&row["championId"]));
+                let champion = member_champion.or(picked_champion);
+                teams[side].push(champion);
+                if let Some(spells) = spells.as_mut() {
+                    let spell_pair = selection.and_then(|row| {
+                        if champion.is_none() || picked_champion != champion {
+                            return None;
+                        }
+                        let pair = [id(&row["spell1Id"])?, id(&row["spell2Id"])?];
+                        let key = key.filter(|key| player_search::Puuid::is_valid(key))?;
+                        let mut identities =
+                            roster.iter().flat_map(|team| team.iter()).filter(|member| {
+                                member["puuid"]
+                                    .as_str()
+                                    .is_some_and(|candidate| candidate.eq_ignore_ascii_case(key))
+                            });
+                        identities.next()?;
+                        identities.next().is_none().then_some(pair)
+                    });
+                    spells[side].push(spell_pair);
+                }
             }
-            teams.push(ids);
         }
         if teams.iter().flatten().all(Option::is_none) {
             return None;
         }
-        let local = match own.as_slice() {
-            [only] => Some(only),
-            _ => None,
-        };
-        Some(json!({"teams": teams, "local": local}))
+        // Expose only roster positions. A participant group is meaningful
+        // within one team, and its raw ID never leaves the game client layer.
+        let mut parties = std::collections::BTreeMap::new();
+        for (side, team) in roster.iter().enumerate() {
+            for (slot, member) in team.iter().enumerate() {
+                if let Some(id) = member["teamParticipantId"].as_u64().filter(|&id| id > 0) {
+                    parties.entry(id).or_insert_with(Vec::new).push((side, slot));
+                }
+            }
+        }
+        let mut parties: Vec<Vec<String>> = parties.into_values()
+            .filter(|slots| slots.len() > 1 && slots.iter().all(|(s, _)| *s == slots[0].0))
+            .map(|slots| slots.into_iter().map(|(side, slot)| format!("{side}/{slot}")).collect())
+            .collect();
+        parties.sort();
+        Some(LiveLineup {
+            parties,
+            teams,
+            local: own.filter(|_| !duplicate_owner),
+            spells: spells.filter(|rows| rows.iter().flatten().any(Option::is_some)),
+        })
     }
+}
+
+#[derive(Serialize)]
+struct LiveLineup {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    parties: Vec<Vec<String>>,
+    teams: [Vec<Option<u32>>; 2],
+    local: Option<[usize; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spells: Option<[Vec<Option<[u32; 2]>>; 2]>,
 }
 
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
@@ -486,6 +585,8 @@ fn push_skin_option(result: &mut Vec<aux_activity::AuxSkin>, row: &Value, chroma
 pub(crate) struct LcuTransport {
     client: Client,
     event_tls: Arc<ClientConfig>,
+    #[cfg(test)]
+    pub(crate) score_fixture_port: Option<u16>,
 }
 
 impl LcuTransport {
@@ -521,7 +622,12 @@ impl LcuTransport {
             .build()
             .map_err(|_| LcuError::ClientConfiguration)?;
 
-        Ok(Self { client, event_tls })
+        Ok(Self {
+            client,
+            event_tls,
+            #[cfg(test)]
+            score_fixture_port: None,
+        })
     }
 
     pub(crate) async fn connect_ready_events(
@@ -1404,6 +1510,22 @@ mod tests {
     }
 
     #[test]
+    fn only_unambiguous_team_participant_groups_reach_the_renderer_as_slots() {
+        let game: GameflowSession = serde_json::from_value(json!({
+            "phase":"InProgress","gameData":{"gameId":90,"queue":{"gameMode":"KIWI"},
+            "teamOne":[{"championId":1,"teamParticipantId":42233},{"championId":2,"teamParticipantId":42233},
+                       {"championId":3,"teamParticipantId":0},{"championId":4,"teamParticipantId":0}],
+            "teamTwo":[{"championId":5,"teamParticipantId":333},{"championId":6,"teamParticipantId":333}]}
+        })).unwrap();
+        let view = game.renderer_view(None);
+        assert_eq!(view["lineup"]["parties"], json!([["0/0","0/1"],["1/0","1/1"]]));
+        assert!(!view.to_string().contains("42233"));
+        let mut game = game;
+        game.game_data.as_mut().unwrap().team_two[0]["teamParticipantId"] = json!(42233);
+        assert!(game.renderer_view(None)["lineup"].get("parties").is_none());
+    }
+
+    #[test]
     fn active_lineup_redacts_players_and_uses_only_unambiguous_picks() {
         let mut source = json!({"phase":"InProgress","gameData":{
             "gameId":91, "queue":{"gameMode":"KIWI"},
@@ -1444,6 +1566,84 @@ mod tests {
             json!({"teams":[[],[22,null]],"local":null}));
         assert!(render(json!([{"championId":0},{}])).get("lineup").is_none());
         assert!(render(json!(vec![json!({"championId":22});11])).get("lineup").is_none());
+    }
+
+    #[test]
+    fn live_lineup_spells_follow_unique_players_and_matching_champions() {
+        let one = "77b065f2-1823-4500-be40-346b0b211555";
+        let two = "778c61be-8475-4c54-b72c-f42979fcfe42";
+        let three = "785ee010-5c89-47be-90fc-da9f23e30c38";
+        let four = "31485e6f-2e77-4cb3-9ab1-99e631d76e6a";
+        let five = "3d1f1155-c193-4591-bf52-1bd26cfae302";
+        let zero = "00000000-0000-0000-0000-000000000000";
+        let mut data = json!({"phase":"InProgress","gameData":{
+            "queue":{"gameMode":"ARAM"},
+            "teamOne":[{"puuid":one,"championId":22},
+                       {"puuid":two,"championId":55},
+                       {"puuid":three,"championId":21},
+                       {"puuid":zero,"championId":10}],
+            "teamTwo":[{"puuid":two.to_ascii_uppercase(),"championId":55},
+                       {"puuid":four},{"puuid":five,"championId":4}],
+            "playerChampionSelections":[
+                {"puuid":four,"championId":103,"spell1Id":7,"spell2Id":4},
+                {"puuid":two,"championId":55,"spell1Id":4,"spell2Id":32},
+                {"puuid":one.to_ascii_uppercase(),"championId":22,"spell1Id":4,"spell2Id":32},
+                {"puuid":three,"championId":20,"spell1Id":4,"spell2Id":32},
+                {"puuid":zero,"championId":10,"spell1Id":4,"spell2Id":32},
+                {"puuid":five,"championId":4,"spell1Id":1,"spell2Id":0},
+            ]
+        }});
+        let view = |data: &Value| {
+            let flow: GameflowSession = serde_json::from_value(data.clone()).unwrap();
+            flow.renderer_view(Some(one))
+        };
+        assert_eq!(
+            view(&data)["lineup"],
+            json!({
+                "teams":[[22,55,21,10],[55,103,4]],
+                "local":[0,0],
+                "spells":[[[4,32],null,null,null],[null,[7,4],null]]
+            })
+        );
+        assert!(!view(&data).to_string().contains(one));
+        data["gameData"]["playerChampionSelections"]
+            .as_array_mut()
+            .unwrap()
+            .extend([
+                json!({"puuid":four,"championId":103,"spell1Id":7,"spell2Id":4}),
+                json!({"puuid":one,"championId":22,"spell1Id":4,"spell2Id":32}),
+            ]);
+        assert!(view(&data)["lineup"].get("spells").is_none());
+    }
+
+    #[test]
+    fn live_self_requires_a_matching_game_mode_owner_and_champion() {
+        let player = "77b065f2-1823-4500-be40-346b0b211555";
+        let mut data = json!({"phase":"InProgress","gameData":{
+            "gameId":91,"queue":{"gameMode":"ARAM"},
+            "teamOne":[{"puuid":player,"championId":22}],
+            "teamTwo":[{"puuid":"778c61be-8475-4c54-b72c-f42979fcfe42","championId":55}],
+        }});
+        let confirms = |data: &Value, game, champion| {
+            let flow: GameflowSession = serde_json::from_value(data.clone()).unwrap();
+            flow.confirms_live_self(game, champion, player)
+        };
+        assert!(confirms(&data, 91, 22));
+        assert!(!confirms(&data, 91, 55));
+        assert!(!confirms(&data, 92, 22));
+        assert!(!confirms(&data, 0, 22));
+        for phase in ["ChampSelect", "Reconnect", "WatchInProgress", "EndOfGame"] {
+            data["phase"] = json!(phase);
+            assert!(!confirms(&data, 91, 22));
+        }
+        data["phase"] = json!("InProgress");
+        for mode in [json!("CHERRY"), Value::Null] {
+            data["gameData"]["queue"]["gameMode"] = mode;
+            assert!(!confirms(&data, 91, 22));
+        }
+        data["gameData"]["queue"]["gameMode"] = json!("ARAM");
+        data["gameData"]["teamTwo"][0]["puuid"] = json!(player.to_ascii_uppercase());
+        assert!(!confirms(&data, 91, 22));
     }
 
     #[test]

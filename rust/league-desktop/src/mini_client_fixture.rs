@@ -175,7 +175,8 @@ fn serve(
     }
     let mut body = vec![0; size];
     reader.read_exact(&mut body)?;
-    let history_art = if authenticated && method == "GET" && !history.hold_queue_artwork(path) {
+    let score_read = path == "/liveclientdata/playerlist" && !authenticated;
+    let history_art = if (authenticated || score_read) && method == "GET" && !history.hold_queue_artwork(path) {
         if let Some((status, response)) = history.get(path) {
             let bytes = serde_json::to_vec(&response)?;
             write!(stream,"HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",bytes.len())?;

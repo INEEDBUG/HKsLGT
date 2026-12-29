@@ -49,6 +49,7 @@ struct Scene {
     flow_queue_override: Option<u64>,
     omit_search_queue: bool,
     game_id: u64,
+    complete_lineup: bool,
     response: String,
     direct_ready_response: String,
     direct_ready_available: bool,
@@ -747,7 +748,14 @@ fn serve_http<S: Read + Write>(
                     if incomplete {
                         json!({"phase":scene.phase,"gameData":{"isCustomGame":false,"queue":{"id":queue_id,"gameMode":mode,"type":mode}}})
                     } else {
-                        json!({"phase":scene.phase,"gameData":{"gameId":scene.game_id,"isCustomGame":false,"queue":{"id":queue_id,"gameMode":mode,"type":mode}}})
+                        let mut flow = json!({"phase":scene.phase,"gameData":{"gameId":scene.game_id,"isCustomGame":false,"queue":{"id":queue_id,"gameMode":mode,"type":mode}}});
+                        if scene.complete_lineup {
+                            let mut allies: Vec<_> = (1..=5).map(|id| json!({"championId":id})).collect();
+                            allies[0]["puuid"] = json!(PLAYER);
+                            flow["gameData"]["teamOne"] = json!(allies);
+                            flow["gameData"]["teamTwo"] = json!((6..=10).map(|id| json!({"championId":id})).collect::<Vec<_>>());
+                        }
+                        flow
                     }
                 }
                 "/lol-lobby/v2/lobby" => {
@@ -1463,6 +1471,57 @@ fn polling_baseline_accept_waits_for_next_two_second_monitor_tick() {
         );
         eprintln!("polling ReadyCheck-to-POST baseline: {latency:?}");
         assert_eq!(fixture.post_count(), 1);
+        monitor.abort();
+    });
+}
+
+#[test]
+#[ignore = "uses the isolated Windows monitor and authenticated loopback client"]
+fn background_game_keeps_phase_checks_and_wakes_for_restore_and_exit() {
+    let fixture = ReadyFixture::start(2400);
+    let (app, _client) = app_with_runtime_options(&fixture, RoomOptions::default());
+    let runtime = app.state::<ClientRuntime>();
+    let handle = app.handle().clone();
+    tauri::async_runtime::block_on(async {
+        consume_startup_refresh(&app).await;
+        let monitor = tauri::async_runtime::spawn(monitor(handle));
+        assert!(wait_for_lobby(&app, &fixture).await);
+        assert!(fixture.wait_subscribed(Duration::from_secs(3)).await);
+        let phase = "GET /lol-gameflow/v1/gameflow-phase -> 200";
+        let session = "GET /lol-gameflow/v1/session -> 200";
+        let profile = "GET /lol-summoner/v1/current-summoner -> 200";
+        let poll = Duration::from_secs(3);
+        let wake = Duration::from_millis(1500);
+        {
+            let mut scene = fixture.scene.lock().unwrap();
+            scene.phase = "InProgress".into();
+            scene.game_id = 8555;
+        }
+        runtime.set_background_game(true);
+        runtime.refresh_soon();
+        assert!(wait_for_phase(&app, "InProgress", wake).await);
+        // An incomplete team must still be picked up at the next normal tick.
+        fixture.scene.lock().unwrap().complete_lineup = true;
+        let deadline = Instant::now() + poll;
+        while !runtime.state.lock().unwrap().snapshot.complete_game() {
+            assert!(Instant::now() < deadline, "late roster was not collected");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let full = fixture.request_count(session) + 1;
+        let before = fixture.request_count(phase) + 1;
+        let profiles = fixture.request_count(profile) + 1;
+        runtime.refresh_soon();
+        assert!(wait_for_request_count(&fixture, session, full, wake).await);
+        assert!(wait_for_request_count(&fixture, phase, before + 2, Duration::from_secs(5)).await);
+        assert_eq!(fixture.request_count(session), full);
+        assert_eq!(fixture.request_count(profile), profiles);
+        assert!(wait_for_request_count(&fixture, session, full + 1, poll).await);
+        runtime.set_background_game(false);
+        assert!(wait_for_request_count(&fixture, session, full + 2, wake).await);
+        runtime.set_background_game(true);
+        fixture.scene.lock().unwrap().phase = "WaitingForStats".into();
+        // No WebSocket signal. The regular phase read must trigger a full refresh.
+        assert!(wait_for_phase(&app, "WaitingForStats", poll).await);
         monitor.abort();
     });
 }

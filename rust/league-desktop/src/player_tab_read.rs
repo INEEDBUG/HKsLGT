@@ -248,6 +248,16 @@ impl LcuTransport {
         Ok(())
     }
 
+    pub(super) async fn read_ranked_stats(
+        &self,
+        target: &LcuTarget<'_>,
+        player: &Puuid,
+    ) -> Result<Value, LcuError> {
+        let path = format!("{RANKED}{}", player.0);
+        let reply = Self::read_json(self.local_json_get(target, &path), MAX_RANKED_BYTES).await?;
+        validate_ranked_stats(reply)
+    }
+
     pub(crate) async fn read_player_tab(
         &self,
         target: &LcuTarget<'_>,
@@ -272,10 +282,7 @@ impl LcuTransport {
             }
             Read::RankedStats(player) => {
                 self.authorize_tab_player(target, player, &own).await?;
-                let path = format!("{RANKED}{}", player.0);
-                let reply =
-                    Self::read_json(self.local_json_get(target, &path), MAX_RANKED_BYTES).await?;
-                validate_ranked_stats(reply)
+                self.read_ranked_stats(target, player).await
             }
             Read::RecommendedPositions => {
                 let reply = Self::read_json(

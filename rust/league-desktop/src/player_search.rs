@@ -2,7 +2,8 @@
 //! This is a child module of `lcu`, so its fixed reads use the same trust boundary.
 
 use super::{
-    append_chunk, decode_body, request_error, response_has_body, LcuError, LcuTarget, LcuTransport,
+    append_chunk, decode_body, live_player::LiveRecentMatch, request_error, response_has_body,
+    LcuError, LcuTarget, LcuTransport,
 };
 use reqwest::{RequestBuilder, Url};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -15,10 +16,14 @@ use std::{
 #[path = "player_history.rs"]
 mod player_history;
 
-use player_history::{MatchHistoryResponse, RecentAramHistory, HISTORY_PAGE_SIZE};
+use player_history::{
+    LiveMatchHistoryResponse, MatchHistoryResponse, RecentAramHistory, RecentMatchPage,
+};
 
 const HISTORY_BODY_LIMIT: usize = 1024 * 1024;
+const LIVE_HISTORY_BODY_LIMIT: usize = 3 * 1024 * 1024;
 const HISTORY_READ_TIMEOUT: Duration = Duration::from_millis(1200);
+const LIVE_HISTORY_READ_TIMEOUT: Duration = Duration::from_secs(2);
 // Reserve time for the final signed-in account check in the desktop's lookup window.
 const OPTIONAL_LOOKUP_DEADLINE: Duration = Duration::from_secs(3);
 
@@ -46,6 +51,18 @@ pub(crate) struct PlayerSearchResult {
     summoner_level: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     recent_aram: Option<RecentAramHistory>,
+}
+
+pub(super) struct PublicLivePlayer {
+    pub(super) player: Puuid,
+    pub(super) game_name: String,
+    pub(super) summoner_level: u32,
+    pub(super) recent_aram: Option<Vec<LiveRecentMatch>>,
+}
+
+struct LookupResult {
+    profile: PlayerSearchResult,
+    live_recent: Option<Vec<LiveRecentMatch>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,20 +128,20 @@ struct SummonerResponse {
 pub(super) struct Puuid(pub(super) String);
 
 impl Puuid {
-    pub(super) fn parse(value: &str) -> Option<Self> {
-        if value.len() != 36
-            || value == "00000000-0000-0000-0000-000000000000"
-            || !value.bytes().enumerate().all(|(index, byte)| {
+    pub(super) fn is_valid(value: &str) -> bool {
+        value.len() == 36
+            && value != "00000000-0000-0000-0000-000000000000"
+            && value.bytes().enumerate().all(|(index, byte)| {
                 if matches!(index, 8 | 13 | 18 | 23) {
                     byte == b'-'
                 } else {
                     byte.is_ascii_hexdigit()
                 }
             })
-        {
-            return None;
-        }
-        Some(Self(value.to_ascii_lowercase()))
+    }
+
+    pub(super) fn parse(value: &str) -> Option<Self> {
+        Self::is_valid(value).then(|| Self(value.to_ascii_lowercase()))
     }
 }
 
@@ -249,6 +266,13 @@ pub(super) fn may_request_history(own: &Puuid, target: &Puuid, privacy: &str) ->
     own == target || privacy == "PUBLIC"
 }
 
+fn matches_public_live_alias(summoner: &SummonerResponse, game_name: &str, tag_line: &str) -> bool {
+    summoner.privacy == "PUBLIC"
+        && summoner.game_name == game_name
+        && summoner.tag_line == tag_line
+        && summoner.summoner_level > 0
+}
+
 enum PlayerRead<'a> {
     ChatSelf,
     Alias {
@@ -258,6 +282,7 @@ enum PlayerRead<'a> {
     Summoner(&'a Puuid),
     RecentMatches {
         player: &'a Puuid,
+        page: RecentMatchPage,
         timeout: Duration,
     },
 }
@@ -289,6 +314,65 @@ impl LcuTransport {
         let history_deadline = Instant::now() + OPTIONAL_LOOKUP_DEADLINE;
         let shard = self.read_player_search_shard(target, own_puuid).await?;
         require_requested_shard(&shard, requested_shard)?;
+        let result = self
+            .lookup_player_on_shard(target, &own, &shard, query, false, history_deadline)
+            .await?;
+        // Revalidate the signed-in account and its shard after the optional history read.
+        if self.read_player_search_shard(target, own_puuid).await? != shard {
+            return Err(PlayerSearchError::SessionChanged);
+        }
+        Ok(result.map(|result| result.profile))
+    }
+
+    /// The live board verifies the signed-in account and shard before and after this lookup.
+    pub(super) async fn lookup_public_live_player(
+        &self,
+        target: &LcuTarget<'_>,
+        own: &str,
+        shard: &PlayerSearchShard,
+        public_alias: &str,
+    ) -> Result<Option<PublicLivePlayer>, PlayerSearchError> {
+        let own = Puuid::parse(own).ok_or(PlayerSearchError::NotSignedIn)?;
+        let query = LookupQuery::parse(public_alias)?;
+        let history_deadline = Instant::now() + OPTIONAL_LOOKUP_DEADLINE;
+        let profile = self
+            .lookup_player_on_shard(target, &own, shard, query, true, history_deadline)
+            .await?;
+        Ok(profile.and_then(
+            |LookupResult {
+                 profile,
+                 live_recent,
+             }| {
+                Some(PublicLivePlayer {
+                    player: Puuid::parse(&profile.puuid)?,
+                    game_name: profile.game_name,
+                    summoner_level: profile.summoner_level,
+                    recent_aram: live_recent,
+                })
+            },
+        ))
+    }
+
+    async fn lookup_player_on_shard(
+        &self,
+        target: &LcuTarget<'_>,
+        own: &Puuid,
+        shard: &PlayerSearchShard,
+        query: LookupQuery<'_>,
+        public_live: bool,
+        history_deadline: Instant,
+    ) -> Result<Option<LookupResult>, PlayerSearchError> {
+        let public_alias = if public_live {
+            match &query {
+                LookupQuery::Alias {
+                    game_name,
+                    tag_line,
+                } => Some((*game_name, *tag_line)),
+                LookupQuery::Puuid(_) => return Err(PlayerSearchError::InvalidQuery),
+            }
+        } else {
+            None
+        };
         let puuid = match query {
             LookupQuery::Puuid(puuid) => Some(puuid),
             LookupQuery::Alias {
@@ -309,41 +393,95 @@ impl LcuTransport {
                     .transpose()?
             }
         };
-        let mut result = None;
-        if let Some(puuid) = puuid {
-            let summoner: Option<SummonerResponse> = self
-                .read_player_endpoint(target, PlayerRead::Summoner(&puuid))
-                .await?;
-            if let Some(summoner) = summoner {
-                let account = summoner.account_id.as_u64().filter(|&id| id > 0);
-                let mut verified = project_summoner(summoner, &puuid, &shard)?;
-                let timeout = history_deadline
-                    .saturating_duration_since(Instant::now())
-                    .min(HISTORY_READ_TIMEOUT);
-                let mut history = RecentAramHistory::Unavailable;
-                if !timeout.is_zero() && may_request_history(&own, &puuid, &verified.privacy) {
-                    let reply: Result<Option<MatchHistoryResponse>, _> = self
-                        .read_player_endpoint(
-                            target,
-                            PlayerRead::RecentMatches {
-                                player: &puuid,
-                                timeout,
-                            },
-                        )
-                        .await;
-                    if let Ok(Some(reply)) = reply {
-                        history = reply.project(&puuid, &shard, account);
-                    }
-                }
-                verified.recent_aram = Some(history);
-                result = Some(verified);
+        let Some(puuid) = puuid else { return Ok(None) };
+        if public_live && &puuid == own {
+            return Ok(None);
+        }
+        let Some(summoner) = self
+            .read_player_endpoint::<SummonerResponse>(target, PlayerRead::Summoner(&puuid))
+            .await?
+        else {
+            return Ok(None);
+        };
+        if public_alias.is_some_and(|(game_name, tag_line)| {
+            !matches_public_live_alias(&summoner, game_name, tag_line)
+        }) {
+            return Ok(None);
+        }
+
+        let account = summoner.account_id.as_u64().filter(|&id| id > 0);
+        let mut verified = project_summoner(summoner, &puuid, shard)?;
+        let remaining = history_deadline.saturating_duration_since(Instant::now());
+        let mut live_recent = None;
+        if public_live {
+            if !remaining.is_zero() && may_request_history(own, &puuid, &verified.privacy) {
+                live_recent = self
+                    .read_recent_matches::<LiveMatchHistoryResponse>(
+                        target,
+                        &puuid,
+                        RecentMatchPage::Live,
+                        remaining.min(LIVE_HISTORY_READ_TIMEOUT),
+                    )
+                    .await
+                    .and_then(|reply| reply.project_live(&puuid, shard, account));
             }
+        } else {
+            let mut history = RecentAramHistory::Unavailable;
+            if !remaining.is_zero() && may_request_history(own, &puuid, &verified.privacy) {
+                if let Some(reply) = self
+                    .read_recent_matches::<MatchHistoryResponse>(
+                        target,
+                        &puuid,
+                        RecentMatchPage::Search,
+                        remaining.min(HISTORY_READ_TIMEOUT),
+                    )
+                    .await
+                {
+                    history = reply.project(&puuid, shard, account);
+                }
+            }
+            verified.recent_aram = Some(history);
         }
-        // Revalidate the signed-in account and its shard after the optional history read.
-        if self.read_player_search_shard(target, own_puuid).await? != shard {
-            return Err(PlayerSearchError::SessionChanged);
-        }
-        Ok(result)
+        Ok(Some(LookupResult {
+            profile: verified,
+            live_recent,
+        }))
+    }
+
+    pub(super) async fn read_live_self_aram(
+        &self,
+        target: &LcuTarget<'_>,
+        own: &Puuid,
+        shard: &PlayerSearchShard,
+    ) -> Option<Vec<LiveRecentMatch>> {
+        self.read_recent_matches::<LiveMatchHistoryResponse>(
+            target,
+            own,
+            RecentMatchPage::Live,
+            LIVE_HISTORY_READ_TIMEOUT,
+        )
+        .await
+        .and_then(|reply| reply.project_live_self(own, shard))
+    }
+
+    async fn read_recent_matches<T: DeserializeOwned>(
+        &self,
+        target: &LcuTarget<'_>,
+        player: &Puuid,
+        page: RecentMatchPage,
+        timeout: Duration,
+    ) -> Option<T> {
+        self.read_player_endpoint(
+            target,
+            PlayerRead::RecentMatches {
+                player,
+                page,
+                timeout,
+            },
+        )
+        .await
+        .ok()
+        .flatten()
     }
 
     fn player_request(&self, target: &LcuTarget<'_>, endpoint: PlayerRead<'_>) -> RequestBuilder {
@@ -363,14 +501,14 @@ impl LcuTransport {
             PlayerRead::Summoner(puuid) => {
                 url.set_path(&format!("/lol-summoner/v2/summoners/puuid/{}", puuid.0));
             }
-            PlayerRead::RecentMatches { player, .. } => {
+            PlayerRead::RecentMatches { player, page, .. } => {
                 url.set_path(&format!(
                     "/lol-match-history/v1/products/lol/{}/matches",
                     player.0
                 ));
                 url.query_pairs_mut()
                     .append_pair("begIndex", "0")
-                    .append_pair("endIndex", &(HISTORY_PAGE_SIZE - 1).to_string());
+                    .append_pair("endIndex", &(page.size() - 1).to_string());
             }
         }
         let request = self
@@ -392,7 +530,14 @@ impl LcuTransport {
         let limit = match endpoint {
             PlayerRead::Alias { .. } => 4 * 1024,
             PlayerRead::ChatSelf | PlayerRead::Summoner(_) => 16 * 1024,
-            PlayerRead::RecentMatches { .. } => HISTORY_BODY_LIMIT,
+            PlayerRead::RecentMatches {
+                page: RecentMatchPage::Search,
+                ..
+            } => HISTORY_BODY_LIMIT,
+            PlayerRead::RecentMatches {
+                page: RecentMatchPage::Live,
+                ..
+            } => LIVE_HISTORY_BODY_LIMIT,
         };
         let mut response = self
             .player_request(target, endpoint)
@@ -417,3 +562,35 @@ impl LcuTransport {
 #[cfg(test)]
 #[path = "player_search_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod live_profile_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_live_profile_requires_the_public_riot_id_exactly_as_shown() {
+        let mut profile = json!({
+            "puuid": "77b065f2-1823-4500-be40-346b0b211555",
+            "gameName": "Fixture Player",
+            "tagLine": "NA1",
+            "displayName": "Fixture Player",
+            "privacy": "PUBLIC",
+            "profileIconId": 34,
+            "summonerLevel": 80,
+        });
+        let check = |profile: &Value| {
+            let profile = serde_json::from_value(profile.clone()).unwrap();
+            matches_public_live_alias(&profile, "Fixture Player", "NA1")
+        };
+        assert!(check(&profile));
+        profile["tagLine"] = json!("NA2");
+        assert!(!check(&profile));
+        profile["tagLine"] = json!("NA1");
+        profile["privacy"] = json!("PRIVATE");
+        assert!(!check(&profile));
+        profile["privacy"] = json!("PUBLIC");
+        profile["gameName"] = json!("");
+        assert!(!check(&profile));
+    }
+}

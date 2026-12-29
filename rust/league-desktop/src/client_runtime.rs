@@ -51,6 +51,10 @@ mod automation;
 mod lobby_automation;
 #[path = "chat_automation.rs"]
 mod chat_automation;
+#[path = "live_board.rs"]
+mod live_board;
+#[path = "live_analysis.rs"]
+mod live_analysis;
 
 const CLIENT_DISCOVERY: &str = "league-client-ux-main";
 const SGP: &str = "sgp-main";
@@ -390,6 +394,22 @@ pub(crate) fn client_from_view(value: &Value) -> Option<ClientInstance> {
 }
 
 impl Snapshot {
+    fn complete_game(&self) -> bool {
+        let Some(active) = &self.active else { return false };
+        let lineup = &active.session["lineup"];
+        self.known_clients == [active.instance]
+            && active.phase == "InProgress"
+            && active.session["gameData"]["gameId"].as_u64().is_some_and(|id| id > 0)
+            && lineup["local"].is_array()
+            && lineup["teams"].as_array().is_some_and(|teams| {
+                teams.len() == 2 && teams.iter().all(|team| {
+                    team.as_array().is_some_and(|slots| {
+                        slots.len() == 5 && slots.iter().all(|id| id.as_u64().is_some_and(|id| id > 0))
+                    })
+                })
+            })
+    }
+
     fn selection_owner(&self) -> Option<(ClientInstance, &str)> {
         let active = self.active.as_ref()?;
         let owner = known_puuid(active.summoner["puuid"].as_str())?;
@@ -512,6 +532,7 @@ struct RuntimeState {
     confirmed_draft_mode: Option<(ClientInstance, ConfirmedDraftMode)>,
     draft_retirement: DraftRetirement,
     history_access: Option<HistoryAccess>,
+    live_samples: live_board::LiveSamples,
     opgg_checked_at: Option<Instant>,
 }
 
@@ -606,6 +627,28 @@ impl RuntimeState {
         })
     }
 
+    fn live_self_session(&self, game_id: u64, champion_id: u32) -> Option<HistorySession> {
+        let active = self.snapshot.active.as_ref()?;
+        if active.phase != "InProgress"
+            || active.session["phase"] != "InProgress"
+            || game_id == 0
+            || active.session["gameData"]["gameId"].as_u64() != Some(game_id)
+            || !(1..100_000).contains(&champion_id)
+        {
+            return None;
+        }
+        let lineup = &active.session["lineup"];
+        let [side, slot] = lineup["local"].as_array()?.as_slice() else {
+            return None;
+        };
+        let side = usize::try_from(side.as_u64()?).ok()?;
+        let slot = usize::try_from(slot.as_u64()?).ok()?;
+        let selected = lineup["teams"].get(side)?.get(slot)?.as_u64()?;
+        (selected == u64::from(champion_id))
+            .then(|| self.history_session())
+            .flatten()
+    }
+
     fn scheduled_selection_generation_is_current(&self, generation: u64) -> bool {
         self.generation == generation && !self.aram_paused
     }
@@ -690,6 +733,9 @@ impl RuntimeState {
             self.revision += 1;
             publish_changes(app, &self.snapshot, &snapshot, self.revision);
             self.snapshot = snapshot;
+            if !self.live_samples_current() {
+                self.live_samples.clear();
+            }
         }
         let active = self.snapshot.active.as_ref();
         self.art_client =
@@ -750,9 +796,12 @@ impl RuntimeState {
 
 pub(crate) struct ClientRuntime {
     transport: LcuTransport,
+    background_game: AtomicBool,
     state: Mutex<RuntimeState>,
     wake: Arc<tokio::sync::Notify>,
     art_reads: tokio::sync::Semaphore,
+    live_profile_read: tokio::sync::Mutex<()>,
+    live_board_read: tokio::sync::Mutex<()>,
     room_writes: tokio::sync::Mutex<()>,
     automation_writer: Arc<tokio::sync::Mutex<()>>,
     post_game_writes: Arc<tokio::sync::Mutex<()>>,
@@ -768,6 +817,7 @@ impl ClientRuntime {
     pub(crate) fn new(auto_connect: bool, aram_options: AramOptions) -> Result<Self, LcuError> {
         Ok(Self {
             transport: LcuTransport::new()?,
+            background_game: AtomicBool::new(false),
             state: Mutex::new(RuntimeState {
                 auto_connect,
                 aram_options,
@@ -775,6 +825,8 @@ impl ClientRuntime {
             }),
             wake: Arc::new(tokio::sync::Notify::new()),
             art_reads: tokio::sync::Semaphore::new(4),
+            live_profile_read: tokio::sync::Mutex::new(()),
+            live_board_read: tokio::sync::Mutex::new(()),
             room_writes: tokio::sync::Mutex::new(()),
             automation_writer: Arc::new(tokio::sync::Mutex::new(())),
             post_game_writes: Arc::new(tokio::sync::Mutex::new(())),
@@ -991,6 +1043,11 @@ impl ClientRuntime {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_score_fixture_port(&mut self, port: u16) {
+        self.transport.score_fixture_port = Some(port);
+    }
+
+    #[cfg(test)]
     pub(crate) fn use_fixture_transport(
         &mut self,
         root: rustls::pki_types::CertificateDer<'static>,
@@ -1126,6 +1183,12 @@ impl ClientRuntime {
 
     pub(crate) fn refresh_soon(&self) {
         self.wake.notify_one();
+    }
+
+    pub(crate) fn set_background_game(&self, background: bool) {
+        if self.background_game.swap(background, Ordering::AcqRel) && !background {
+            self.refresh_soon();
+        }
     }
 
     pub(crate) async fn game_art(&self, path: &GameArtPath) -> Option<GameArt> {
@@ -1593,6 +1656,91 @@ impl ClientRuntime {
         })
         .await
         .map_err(|_| "窗口调整失败。".to_owned())?
+    }
+
+    pub(crate) async fn read_live_self(
+        &self,
+        game_id: u64,
+        champion_id: u32,
+        tickets: &[u64],
+    ) -> Result<Value, &'static str> {
+        const UNCONFIRMED: &str = "无法确认当前对局或本人英雄。";
+        const CHANGED: &str = "当前对局或登录账号已变化，请重新打开。";
+        let _read = self
+            .live_profile_read
+            .try_lock()
+            .map_err(|_| "正在读取本人资料。")?;
+        let (session, client) = {
+            let state = self.state.lock().map_err(|_| UNCONFIRMED)?;
+            let session = state
+                .live_self_session(game_id, champion_id)
+                .ok_or(UNCONFIRMED)?;
+            let client = state
+                .art_client
+                .as_ref()
+                .filter(|client| client.instance == session.instance)
+                .ok_or(UNCONFIRMED)?;
+            (session, Arc::clone(client))
+        };
+        let same_snapshot = || {
+            self.state.lock().is_ok_and(|state| {
+                state.live_self_session(game_id, champion_id).as_ref() == Some(&session)
+            })
+        };
+
+        let target = client.target().map_err(|_| UNCONFIRMED)?;
+        if !self
+            .verify_live_self(&target, &session, game_id, champion_id, None)
+            .await
+            || !same_snapshot()
+        {
+            return Err(UNCONFIRMED);
+        }
+        let data = self
+            .transport
+            .read_live_self_data(&target, &session.player, &session.shard)
+            .await
+            .map_err(|_| "暂时无法读取本人资料。")?;
+
+        let target = client.target().map_err(|_| CHANGED)?;
+        if !same_snapshot()
+            || !self
+                .verify_live_self(&target, &session, game_id, champion_id, None)
+                .await
+            || !client.alive()
+            || !same_snapshot()
+        {
+            return Err(CHANGED);
+        }
+        self.attach_live_analysis(game_id, &session, None, tickets, data)
+    }
+
+    async fn verify_live_self(
+        &self,
+        target: &LcuTarget<'_>,
+        session: &HistorySession,
+        game_id: u64,
+        champion_id: u32,
+        expected_lineup: Option<&Value>,
+    ) -> bool {
+        tokio::time::timeout(
+            Duration::from_millis(1500),
+            join3(
+                self.transport.read_phase(target),
+                self.transport.read_gameflow_session(target),
+                self.transport.read_player_search_shard(target, &session.player),
+            ),
+        )
+        .await
+        .is_ok_and(|(phase, flow, shard)| {
+            matches!(phase, Ok(Some(phase)) if phase == "InProgress")
+                && matches!(flow, Ok(Some(flow))
+                    if flow.confirms_live_self(game_id, champion_id, &session.player)
+                        && expected_lineup.is_none_or(|lineup| {
+                            flow.renderer_view(Some(&session.player)).get("lineup") == Some(lineup)
+                        }))
+                && shard.is_ok_and(|shard| shard == session.shard)
+        })
     }
 
     pub(crate) async fn read_player_tab(
@@ -2210,7 +2358,22 @@ impl ClientRuntime {
         }))
     }
 
-    async fn refresh(&self, app: &AppHandle, demand: CompanionDemand) {
+    async fn still_playing(&self, client: &LocalClient, generation: u64) -> bool {
+        let complete = self.state.lock().is_ok_and(|state| {
+            state.generation == generation && state.snapshot.complete_game()
+        });
+        if !complete {
+            return false;
+        }
+        let Ok(target) = client.target() else { return false };
+        let phase = tokio::time::timeout(
+            Duration::from_millis(350),
+            self.transport.read_phase(&target),
+        ).await;
+        matches!(phase, Ok(Ok(Some(phase))) if phase == "InProgress")
+    }
+
+    async fn refresh(&self, app: &AppHandle, demand: CompanionDemand, ordinary_tick: bool) {
         let (generation, manual, connected, auto_connect, previous_chart, previous_shard, options) = {
             let Ok(state) = self.state.lock() else {
                 return;
@@ -2247,6 +2410,15 @@ impl ClientRuntime {
         // Subscribe as soon as discovery identifies the intended client. A running
         // client may have passed ReadyCheck before this process sees its first HTTP response.
         self.ensure_ready_event_watch(candidate, generation, demand.aux);
+        // Keep discovery, port ownership and a fresh phase read on every tick. Only skip
+        // repeated profile and team reads in a complete, unchanged background game.
+        if ordinary_tick && self.background_game.load(Ordering::Acquire) && clients.len() == 1 {
+            if let Some(client) = candidate.filter(|c| Some(c.instance) == connected) {
+                if self.still_playing(client, generation).await {
+                    return;
+                }
+            }
+        }
         let sample = match candidate {
             Some(client) => tokio::time::timeout(
                 Duration::from_secs(4),
@@ -2905,9 +3077,10 @@ fn update_only_allows_a_fresh_explicit_idle_phase() {
 
 pub(crate) async fn monitor(app: AppHandle) {
     let runtime = app.state::<ClientRuntime>();
+    let mut tick = 0;
     loop {
         let demand = CompanionDemand::from_app(&app);
-        runtime.refresh(&app, demand).await;
+        runtime.refresh(&app, demand, tick != 0).await;
         reconcile_companions(&app);
         let interval = runtime
             .state
@@ -2928,11 +3101,22 @@ pub(crate) async fn monitor(app: AppHandle) {
                 room.into_iter().chain(ready).chain(post_game)
                     .chain(state.automation.next_wake(now)).fold(interval, Duration::min)
             });
-        let _ = tokio::time::timeout(interval, runtime.wake.notified()).await;
+        // Notifications, short deadlines and at least every third tick get a full sample.
+        let elapsed = tokio::time::timeout(interval, runtime.wake.notified()).await.is_err();
+        tick = if elapsed && interval == Duration::from_secs(2) { (tick + 1) % 3 } else { 0 };
     }
 }
 
 fn publish_changes(app: &AppHandle, before: &Snapshot, after: &Snapshot, revision: u64) {
+    let playing = |snapshot: &Snapshot| {
+        snapshot.active.as_ref().is_some_and(|client| {
+            matches!(client.phase.as_str(), "InProgress" | "WatchInProgress" | "Reconnect")
+        })
+    };
+    let in_game = playing(after);
+    if playing(before) != in_game {
+        crate::desktop::set_in_game(app, in_game);
+    }
     for (namespace, name) in PUBLIC_STATES {
         let (Some(Value::Object(before)), Some(Value::Object(after))) = (
             before.fields(namespace, name),
@@ -2992,6 +3176,61 @@ fn publish_property(
 mod companion_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn live_self_snapshot_binds_the_selected_account_to_its_own_slot() {
+        let instance = ClientInstance {
+            pid: 42,
+            created_at: 1,
+        };
+        let shard = PlayerSearchShard {
+            region: "TENCENT".into(),
+            rso_platform: "HN10".into(),
+            sgp_server_id: "TENCENT_HN10".into(),
+        };
+        let player = "77b065f2-1823-4500-be40-346b0b211555";
+        let mut state = RuntimeState {
+            generation: 7,
+            snapshot: Snapshot {
+                active: Some(ActiveClient {
+                    instance,
+                    phase: "InProgress".into(),
+                    session: json!({
+                        "phase": "InProgress",
+                        "gameData": {"gameId": 91},
+                        "lineup":{"teams":[[22],[55]],"local":[1,0]},
+                    }),
+                    post_game_queue: QueueIdentity::Other,
+                    summoner: json!({"puuid":player}),
+                    companions: CompanionTargets::default(),
+                    aux_activity: AuxActivity::Inactive,
+                    draft_mode_conflicted: false,
+                    room: None,
+                    room_unconfirmed: false,
+                    shard: Some(shard.clone()),
+                }),
+                known_clients: vec![instance],
+            },
+            ..RuntimeState::default()
+        };
+        let session = state.live_self_session(91, 55).unwrap();
+        assert!(
+            session
+                == HistorySession {
+                    instance,
+                    generation: 7,
+                    player: player.into(),
+                    shard,
+                }
+        );
+        assert!(state.live_self_session(91, 22).is_none());
+        assert!(state.live_self_session(92, 55).is_none());
+        state.snapshot.active.as_mut().unwrap().session["lineup"]["local"] = Value::Null;
+        assert!(state.live_self_session(91, 55).is_none());
+        state.snapshot.active.as_mut().unwrap().session["lineup"]["local"] = json!([1, 0]);
+        state.snapshot.active.as_mut().unwrap().phase = "Reconnect".into();
+        assert!(state.live_self_session(91, 55).is_none());
+    }
 
     #[test]
     fn a_confirmed_numbered_draft_can_retire_one_with_a_missing_exit_sample() {

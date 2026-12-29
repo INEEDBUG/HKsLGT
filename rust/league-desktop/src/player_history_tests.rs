@@ -59,7 +59,185 @@ fn projects_only_recent_verified_aram_matches_from_the_list_shape() {
 }
 
 #[test]
+fn live_history_keeps_completed_rows_and_keeps_analysis_identity_private() {
+    let mut rows = (1..=9)
+        .map(|id| {
+            let mode = if id == 7 { "KIWI" } else { "ARAM" };
+            let mut row = game(id, 1_768_971_183_240 + id, mode);
+            row["participants"][0]["teamId"] = json!(100);
+            row["participants"][1]["championId"] = json!(200 + id);
+            row
+        })
+        .collect::<Vec<_>>();
+    rows[8]["endOfGameResult"] = json!("Abort_AntiCheatExit");
+    rows[7]["participants"][1]["stats"]["gameEndedInEarlySurrender"] = json!(true);
+    rows[6]["participants"][1]["stats"]["win"] = json!(false);
+    rows[6]["participants"][1]["teamId"] = json!(200);
+    rows[5]["participants"][1]["teamId"] = json!(-100);
+    rows[4]["participants"][1]["teamId"] = json!(100);
+    rows[3]["participants"][1]["teamId"] = json!("200");
+    let reply: LiveMatchHistoryResponse = serde_json::from_value(json!({
+        "platformId":"HN10","games":{"games":rows}
+    }))
+    .unwrap();
+    let player = Puuid::parse(PLAYER).unwrap();
+    let shard = shard_from_platform("HN10").unwrap();
+    let result = reply.project_live_self(&player, &shard).unwrap();
+    assert_eq!(
+        result
+            .iter()
+            .map(|game| (game.game_id, game.team_id))
+            .collect::<Vec<_>>(),
+        [
+            (7, Some(200)),
+            (6, None),
+            (5, Some(100)),
+            (4, None),
+            (3, None),
+            (2, None),
+            (1, None)
+        ]
+    );
+    assert_eq!(
+        json!(&result),
+        json!((1..=7u64)
+            .rev()
+            .map(|id| {
+                json!({
+                    "championId": 200 + id,
+                    "startedAt": 1_768_971_183_240 + id,
+                    "gameMode": if id == 7 { "KIWI" } else { "ARAM" },
+                    "durationSeconds": 953,
+                    "win": id != 7,
+                    "kills": 7,
+                    "deaths": 8,
+                    "assists": 21,
+                })
+            })
+            .collect::<Vec<_>>())
+    );
+}
+
+#[test]
+fn live_history_reads_one_page_of_fifty_and_deduplicates_after_sorting() {
+    let rows = (1..=50u64)
+        .rev()
+        .map(|id| game(id, 1_768_971_183_240 + id, "ARAM"))
+        .collect::<Vec<_>>();
+    let live = |rows: Vec<Value>| {
+        let reply: LiveMatchHistoryResponse = serde_json::from_value(json!({
+            "platformId": "HN10", "games": {"games": rows}
+        }))
+        .unwrap();
+        reply.project_live_self(
+            &Puuid::parse(PLAYER).unwrap(),
+            &shard_from_platform("HN10").unwrap(),
+        )
+    };
+    assert_eq!(live(rows.clone()).unwrap().len(), 50);
+    assert_eq!(project("HN10", 42, rows.clone())["status"], "unavailable");
+
+    let mut repeated = rows;
+    repeated[0]["gameId"] = json!(49);
+    repeated.rotate_left(13);
+    let result = live(repeated.clone()).unwrap();
+    assert_eq!(result.len(), 49);
+    assert_eq!(result[0].game_id, 49);
+    assert_eq!(result[0].started_at, 1_768_971_183_290);
+    assert!(result
+        .windows(2)
+        .all(|rows| rows[0].started_at > rows[1].started_at));
+
+    repeated.push(game(51, 1_768_971_183_291, "KIWI"));
+    assert!(live(repeated).is_none());
+}
+
+#[test]
+fn live_details_attach_to_the_verified_player_in_single_or_multiple_participant_rows() {
+    let mut full = game(70, 1_768_971_183_246, "KIWI");
+    full["participants"][0]["stats"] = Value::Null;
+    full["participants"][0]["spell1Id"] = json!(1);
+    full["participants"][1]["spell1Id"] = json!(4);
+    full["participants"][1]["spell2Id"] = json!(32);
+    full["participants"][1]["stats"]
+        .as_object_mut()
+        .unwrap()
+        .extend([
+            ("champLevel".into(), json!(18)),
+            ("item2".into(), json!(3100)),
+            ("playerAugment3".into(), json!(1022)),
+            ("totalDamageDealtToChampions".into(), json!(900)),
+            ("totalDamageTaken".into(), json!(0)),
+            ("totalMinionsKilled".into(), json!(11)),
+        ]);
+    let mut single = full.clone();
+    single["participants"].as_array_mut().unwrap().remove(0);
+    single["participantIdentities"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    let live = |game: &Value| {
+        let reply: LiveMatchHistoryResponse = serde_json::from_value(json!({
+            "platformId": "HN10", "games": {"games": [game]}
+        }))
+        .unwrap();
+        reply.project_live_self(
+            &Puuid::parse(PLAYER).unwrap(),
+            &shard_from_platform("HN10").unwrap(),
+        )
+    };
+    for game in [&full, &single] {
+        let rows = live(game).unwrap();
+        assert_eq!(rows.len(), 1);
+        let native = &rows[0];
+        assert_eq!(native.participant_id, 4);
+        assert_eq!(
+            json!(&native.performance),
+            json!(crate::lcu::live_performance::project(game, 4))
+        );
+        let view = json!(native);
+        assert_eq!(view["level"], 18);
+        assert_eq!(
+            view["items"],
+            json!([null, null, 3100, null, null, null, null])
+        );
+        assert_eq!(view["spells"], json!([4, 32]));
+        assert_eq!(
+            view["augments"],
+            json!([null, null, 1022, null, null, null])
+        );
+        assert_eq!(view["damage"], 900);
+        assert_eq!(view["taken"], 0);
+        for absent in [
+            "cs",
+            "gold",
+            "gameId",
+            "teamId",
+            "participantId",
+            "performance",
+        ] {
+            assert!(view.get(absent).is_none(), "{absent}");
+        }
+    }
+    let duplicate = full["participants"][1].clone();
+    full["participants"].as_array_mut().unwrap().push(duplicate);
+    assert!(live(&full).is_none());
+}
+
+#[test]
 fn distinguishes_an_empty_page_from_an_unavailable_or_mismatched_reply() {
+    let empty_live = |platform: &str| {
+        let reply: LiveMatchHistoryResponse = serde_json::from_value(json!({
+            "platformId": platform, "games": {"games": []}
+        }))
+        .unwrap();
+        json!(reply.project_live_self(
+            &Puuid::parse(PLAYER).unwrap(),
+            &shard_from_platform("HN10").unwrap()
+        ))
+    };
+    assert_eq!(empty_live("HN10"), json!([]));
+    assert_eq!(empty_live("HN9"), Value::Null);
     let eligible = game(20, 1_768_971_183_246, "ARAM");
     let other_mode = game(19, 1_768_971_183_247, "BRAWL");
     assert_eq!(

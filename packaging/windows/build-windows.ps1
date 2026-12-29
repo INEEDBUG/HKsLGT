@@ -23,6 +23,8 @@ $revision = (git -C $root rev-parse HEAD).Trim()
 if ($env:GITHUB_SHA -and $revision -cne $env:GITHUB_SHA) { throw 'Unexpected workflow checkout.' }
 
 $known = [ordered]@{
+  # Published 1.0.1-beta.5.
+  'trusted-1.0.1-beta.5.json' = '112a44d641c7404278cb862cd4af866d1fdd793b5f90eff21e2386c6509df537'
   # Published 1.0.1-beta.4.
   'trusted-1.0.1-beta.4.json' = '4414016136af38f7671ec40612adc18ef633abacee314c94cffe92b66da6c274'
   # Published 1.0.1-beta.3.

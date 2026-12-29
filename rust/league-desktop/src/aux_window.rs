@@ -1,11 +1,10 @@
 //! Automatic display of the bundled auxiliary panel in a League room or selection.
 
-use super::{publish_window_property, show_companion, AUX_WINDOW};
+use super::{show_companion, AUX_WINDOW};
 use crate::{
     client_discovery::{ClientInstance, LocalClient},
     client_runtime::ClientRuntime,
 };
-use serde_json::json;
 use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -155,8 +154,7 @@ impl AuxWindow {
         };
         if hide {
             if let Some(window) = existing.as_ref() {
-                window.hide()?;
-                publish_window_property(window, "show", json!(false))?;
+                super::hide_window(window)?;
             }
             self.0
                 .lock()

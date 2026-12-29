@@ -1,3 +1,4 @@
+import { registerLiveCards } from './akari-cards.mjs'
 import { readFileSync } from 'node:fs'
 import { copyFile, readdir, realpath, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
@@ -663,7 +664,16 @@ async function saveGameHotkey(shortcut: string | null) {
   // WebView2 maps Electron caption regions to native child windows. Animating
   // the player tab's loading icon in that region can stall the Win32 message pump.
   const mainWindow = `${stagedSourcePrefix}src/renderer/src-main-window`
-  // The native session provides a public champion projection, independent of player lookups.
+  // The native branch shares the pinned team grid and player widgets.
+  const widgets = `${stagedSourcePrefix}src/renderer-shared/components/ongoing-game-panel/widgets`
+  transforms.set(`${widgets}/OngoingGameTeam.vue`, [
+    ['<span class="mr-3 text-base leading-tight font-bold">', '<slot name="heading"><span class="mr-3 text-base leading-tight font-bold">'],
+    ['<TeamTagsArea v-if="puuids.length >= 1" :teamIdentifier="teamIdentifier" />',
+      '<TeamTagsArea v-if="puuids.length >= 1" :teamIdentifier="teamIdentifier" /></slot>'],
+    ['<PlayerInfoCard\n', '<slot>\n      <PlayerInfoCard\n'],
+    [':key="player"\n      />', ':key="player"\n      />\n      </slot>']
+  ])
+  registerLiveCards(transforms, widgets)
   transforms.set(`${stagedSourcePrefix}src/renderer-shared/components/ongoing-game-panel/OngoingGamePanel.vue`, [
     ['<!-- placeholder panel -->', `<LiveLineup
       v-else-if="liveLineup && ongoingGame.settings.enabled && ongoingGame.isConnected && !ongoingGame.isSpectating"

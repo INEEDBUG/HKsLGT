@@ -34,6 +34,10 @@ pub(crate) mod aux_window;
 #[path = "bootstrap.rs"]
 mod bootstrap;
 
+#[path = "webview_activity.rs"]
+mod webview_activity;
+pub(crate) use webview_activity::{main_visible, set_in_game};
+
 #[cfg(test)]
 #[path = "companion_window_smoke.rs"]
 mod companion_window_smoke;
@@ -127,10 +131,17 @@ fn show_main(app: &AppHandle) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window("main") {
         window.show()?;
         window.unminimize()?;
+        webview_activity::sync(&window, Some(true));
         window.set_focus()?;
         publish_window_property(&window, "show", json!(true))?;
     }
     Ok(())
+}
+
+fn hide_window(window: &WebviewWindow) -> tauri::Result<()> {
+    window.hide()?;
+    webview_activity::sync(window, Some(false));
+    publish_window_property(window, "show", json!(false))
 }
 
 pub(crate) fn emit(
@@ -175,9 +186,7 @@ fn window_status(window: &WebviewWindow) -> tauri::Result<&'static str> {
 
 fn close_main(window: &WebviewWindow, action: &str) -> Result<(), String> {
     let result = match action {
-        "minimize-to-tray" => window
-            .hide()
-            .and_then(|()| publish_window_property(window, "show", json!(false))),
+        "minimize-to-tray" => hide_window(window),
         "ask" => show_main(window.app_handle())
             .and_then(|()| emit(window, MAIN_WINDOW, "close-asking", json!([]))),
         "quit" => {
@@ -500,6 +509,7 @@ pub(crate) fn show_companion(
         }
     }
     target.show()?;
+    webview_activity::sync(&target, Some(true));
     if let Some(scope) = opgg_draft {
         app.state::<OpggWindow>().mark_shown(scope);
     } else if !inactive {
@@ -550,6 +560,41 @@ async fn league_call(
                 .aux_action(&window.app_handle(), &method, &args)
                 .await,
         ));
+    }
+    if namespace == "league-live-main" {
+        if window.label() != "main" || !window.is_visible().unwrap_or(false)
+            || window.is_minimized().unwrap_or(true)
+        {
+            return Err("请在主窗对局页查看。".into());
+        }
+        let game = args.first().and_then(Value::as_u64).filter(|n| *n > 0)
+            .ok_or("缺少对局编号。")?;
+        if method == "readBoard" && args.len() == 1 {
+            return Ok(response(client.read_live_board(game).await));
+        }
+        let tickets = args.last().and_then(Value::as_array)
+            .filter(|items| items.len() <= 20)
+            .and_then(|items| items.iter().map(Value::as_u64).collect::<Option<Vec<_>>>())
+            .ok_or("对局战绩引用无效。")?;
+        return Ok(response(match (method.as_str(), args.as_slice()) {
+            ("readDetail", [_, ticket, index, _]) => {
+                let ticket = ticket.as_u64().filter(|id| tickets.contains(id)).ok_or("战绩引用已失效。")?;
+                let index = index.as_u64().filter(|n| *n < 50).ok_or("无效战绩位置。")?;
+                client.read_live_detail(game, ticket, index as usize, &tickets).await
+            }
+            ("readPlayer", [_, side, slot, id, _]) => {
+                let side = side.as_u64().filter(|n| *n < 2).ok_or("无效队伍。")?;
+                let slot = slot.as_u64().filter(|n| *n < 10).ok_or("无效位置。")?;
+                let champion = id.as_u64().filter(|n| (1..100_000).contains(n)).ok_or("缺少英雄编号。")?;
+                client.read_live_player(game, side as usize, slot as usize, champion as u32, &tickets).await
+            }
+            ("readSelf", [_, id, _]) => {
+                let champion = id.as_u64().and_then(|n| u32::try_from(n).ok())
+                    .filter(|n| (1..100_000).contains(n)).ok_or("缺少英雄编号。")?;
+                client.read_live_self(game, champion, &tickets).await
+            }
+            _ => return Err("无效的对局请求。".into()),
+        }));
     }
     if namespace == "player-search-main" && method == "lookup" && window.label() == "main" {
         let [shard, input] = args.as_slice() else {
@@ -939,8 +984,7 @@ async fn league_call(
                     match (key, value.as_bool()) {
                         ("pinned", Some(pinned)) => target.set_always_on_top(pinned)?,
                         ("enabled", Some(false)) if target.label() != "main" => {
-                            target.hide()?;
-                            publish_window_property(&target, "show", json!(false))?;
+                            hide_window(&target)?;
                         }
                         _ => {}
                     }
@@ -991,8 +1035,7 @@ async fn league_call(
                     "unmaximize" => window.unmaximize()?,
                     "startDragging" => window.start_dragging()?,
                     "close" | "hide" => {
-                        window.hide()?;
-                        publish_window_property(&window, "show", json!(false))?;
+                        hide_window(&window)?;
                     }
                     _ => return Err("对应的窗口操作尚未接入 Rust 运行时。".into()),
                 }
@@ -1006,6 +1049,7 @@ async fn league_call(
 
 pub(crate) fn run() -> tauri::Result<()> {
     tauri::Builder::default()
+        .manage(webview_activity::WindowActivity::default())
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             let _ = show_main(app);
         }))
@@ -1153,6 +1197,12 @@ fn handle_window_event(window: &tauri::Window, event: &WindowEvent) {
         });
         return;
     }
+    if window.label() == resg_window::LABEL && matches!(event, WindowEvent::Resized(_)) {
+        if let Some(chart) = window.app_handle().get_webview_window(window.label()) {
+            webview_activity::sync(&chart, None);
+        }
+        return;
+    }
     if !LOCAL_WINDOWS.contains(&window.label()) {
         return;
     }
@@ -1165,11 +1215,14 @@ fn handle_window_event(window: &tauri::Window, event: &WindowEvent) {
             if window.label() == "main" {
                 let profile = window.state::<DesktopProfile>();
                 let _ = close_main(&webview, saved_close_action(&profile).unwrap_or("ask"));
-            } else if webview.hide().is_ok() {
-                let _ = publish_window_property(&webview, "show", json!(false));
+            } else {
+                let _ = hide_window(&webview);
             }
         }
         WindowEvent::Focused(focused) => {
+            if window.label() == "main" {
+                webview_activity::sync(&webview, None);
+            }
             let _ = publish_window_property(
                 &webview,
                 "focus",
@@ -1177,6 +1230,7 @@ fn handle_window_event(window: &tauri::Window, event: &WindowEvent) {
             );
         }
         WindowEvent::Resized(_) => {
+            webview_activity::sync(&webview, None);
             if let Ok(status) = window_status(&webview) {
                 let _ = publish_window_property(&webview, "status", json!(status));
             }

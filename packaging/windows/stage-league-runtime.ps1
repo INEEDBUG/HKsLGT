@@ -462,7 +462,6 @@ try {
   $zhSingletonOld = $zhBecause + ' Akari ' + $zhIs + $zhUnique + $zhComma + $zhTherefore + $zhSameTime + $zhOnlyCanHave + $zhOne + ' Akari'
   $zhSingletonNew = 'MaxGameStudio ' + (& $makeUnicodeText @(0x4EE5, 0x5355, 0x5B9E, 0x4F8B)) + (& $makeUnicodeText @(0x8FD0, 0x884C)) + (& $makeUnicodeText @(0xFF0C)) + $zhTherefore + $zhSameTime + $zhOnlyCanHave + $zhOne + ' MaxGameStudio'
   $i18nPatches = @(
-    @{ Old = 'Akari Score'; New = 'MGS Score'; Expected = 12 }
     @{ Old = "Akari's Electron"; New = 'MaxGameStudio Electron'; Expected = 2 }
     @{ Old = 'Use Akari-Styled Name'; New = 'Use MaxGameStudio-Styled Name'; Expected = 1 }
     @{ Old = 'Use the Akari-styled names in summoner placeholder.'; New = 'Use MaxGameStudio-styled names in summoner placeholder.'; Expected = 1 }
@@ -502,7 +501,6 @@ try {
     @{ Path = (Join-Path $source 'src\main\shards\window-manager\ongoing-game-window\window.ts'); Old = "static readonly TITLE = 'Akari Ongoing Game Inspector'"; New = "static readonly TITLE = 'MaxGameStudio Ongoing Game Inspector'" }
     @{ Path = (Join-Path $source 'src\main\shards\window-manager\aux-window\window.ts'); Old = "static readonly TITLE = 'Mini Akari'"; New = "static readonly TITLE = 'Mini MaxGameStudio'" }
     @{ Path = (Join-Path $source 'src\renderer\src-main-window\components\settings-modal\DebugSettings.vue'); Old = 'title="Akari Zone"'; New = 'title="MaxGameStudio Zone"' }
-    @{ Path = (Join-Path $source 'src\renderer-shared\components\ongoing-game-panel\widgets\player-info-card\player-card-tags\tags\akari-score.tsx'); Old = '>Akari {analysis.akariScore.total.toFixed(2)}</div>'; New = '>MGS {analysis.akariScore.total.toFixed(2)}</div>' }
     @{ Path = (Join-Path $source 'src\shared\utils\yuriyuri-names.ts'); Old = "    'Akari',"; New = "    'MaxGameStudio'," }
     @{ Path = (Join-Path $source 'src\renderer-shared\components\stories\basic\BasicComponentsDemo.vue'); Old = '<CopyableText text="EUW1 / Akari#2026">EUW1 / Akari#2026</CopyableText>'; New = '<CopyableText text="EUW1 / MGS#2026">EUW1 / MGS#2026</CopyableText>' }
     @{ Path = (Join-Path $source 'src\renderer-shared\components\stories\layout\LayoutComponentsDemo.vue'); Old = 'Akari#2026'; New = 'MGS#2026' }

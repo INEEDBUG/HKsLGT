@@ -9,14 +9,13 @@ use std::{
     ffi::OsString,
     fs::{self, OpenOptions},
     io::{self, Read},
-    mem::{offset_of, size_of},
+    mem::{offset_of, size_of, size_of_val},
     os::windows::{
         ffi::{OsStrExt, OsStringExt},
         fs::{MetadataExt, OpenOptionsExt},
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
     path::{Component, Path, PathBuf, Prefix},
-    ptr::null_mut,
 };
 use windows_sys::Win32::{
     Foundation::{
@@ -605,23 +604,23 @@ fn owns_loopback_listener(listeners: &[MIB_TCPROW_OWNER_PID], pid: u32, port: u1
 }
 
 fn ipv4_listeners() -> io::Result<Vec<MIB_TCPROW_OWNER_PID>> {
-    let mut length = 0;
-    let status = unsafe {
-        GetExtendedTcpTable(
-            null_mut(),
-            &mut length,
-            0,
-            AF_INET.into(),
-            TCP_TABLE_OWNER_PID_LISTENER,
-            0,
-        )
-    };
-    if status != ERROR_INSUFFICIENT_BUFFER {
-        return Err(io::Error::from_raw_os_error(status as i32));
-    }
-    for _ in 0..3 {
-        // Use a DWORD-aligned buffer for the header and variable-length rows.
-        let mut data = vec![0u32; (length as usize).div_ceil(size_of::<u32>())];
+    // Read tables that fit in one call, with DWORD alignment for the header and rows.
+    const WORDS: usize = (offset_of!(MIB_TCPTABLE_OWNER_PID, table)
+        + 128 * size_of::<MIB_TCPROW_OWNER_PID>())
+    .div_ceil(size_of::<u32>());
+    read_ipv4_listeners(&mut [0u32; WORDS])
+}
+
+fn read_ipv4_listeners(initial: &mut [u32]) -> io::Result<Vec<MIB_TCPROW_OWNER_PID>> {
+    let mut expanded = Vec::new();
+    for attempt in 0..=3 {
+        let data = if attempt == 0 {
+            &mut *initial
+        } else {
+            expanded.as_mut_slice()
+        };
+        let mut length =
+            u32::try_from(size_of_val(data)).map_err(|_| io::ErrorKind::InvalidData)?;
         let status = unsafe {
             GetExtendedTcpTable(
                 data.as_mut_ptr().cast(),
@@ -633,6 +632,10 @@ fn ipv4_listeners() -> io::Result<Vec<MIB_TCPROW_OWNER_PID>> {
             )
         };
         if status == ERROR_INSUFFICIENT_BUFFER {
+            if attempt == 3 {
+                break;
+            }
+            expanded.resize((length as usize).div_ceil(size_of::<u32>()), 0);
             continue;
         }
         if status != ERROR_SUCCESS {
@@ -641,8 +644,7 @@ fn ipv4_listeners() -> io::Result<Vec<MIB_TCPROW_OWNER_PID>> {
 
         let offset = offset_of!(MIB_TCPTABLE_OWNER_PID, table);
         let count = data.first().copied().unwrap_or_default() as usize;
-        let capacity = (data.len() * size_of::<u32>()).saturating_sub(offset)
-            / size_of::<MIB_TCPROW_OWNER_PID>();
+        let capacity = size_of_val(data).saturating_sub(offset) / size_of::<MIB_TCPROW_OWNER_PID>();
         if count > capacity {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -725,9 +727,14 @@ mod tests {
     fn binds_the_actual_ipv4_loopback_listener_to_its_owner() {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
-        let listeners = ipv4_listeners().unwrap();
-        assert!(owns_loopback_listener(&listeners, std::process::id(), port));
-        assert!(!owns_loopback_listener(&listeners, 0, port));
+        // An active listener cannot fit in a buffer that only holds the table header.
+        for listeners in [
+            ipv4_listeners().unwrap(),
+            read_ipv4_listeners(&mut [0]).unwrap(),
+        ] {
+            assert!(owns_loopback_listener(&listeners, std::process::id(), port));
+            assert!(!owns_loopback_listener(&listeners, 0, port));
+        }
         let process =
             unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, std::process::id()) };
         assert!(!process.is_null());

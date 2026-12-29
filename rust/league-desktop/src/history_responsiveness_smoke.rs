@@ -217,6 +217,8 @@ struct HistoryRequests {
     catalog_reads: BTreeMap<&'static str, usize>,
     recover_catalogs: bool,
     ranked: usize,
+    score_reads: usize,
+    peer_pages: usize,
     profiles: usize,
     details: usize,
     timelines: usize,
@@ -443,6 +445,34 @@ impl HistoryFixture {
             return Some((200, data));
         }
         match path.split('?').next()? {
+            "/liveclientdata/playerlist" => {
+                requests.score_reads += 1;
+                let row = |team: &str, alias: &str, kills: u32| json!({
+                    "team":team, "rawChampionName":format!("game_character_displayname_{alias}"),
+                    "isBot":false, "riotId":if alias == "Katarina" { "SamplePeer#CN1" } else { "" },
+                    "level":15,"scores":{"kills":kills,"deaths":4,"assists":18,"creepScore":45},
+                    "items":[{"itemID":3031,"slot":2},{"itemID":3006,"slot":0}]
+                });
+                Some((200, json!([row("CHAOS","Ahri",11),row("ORDER","Katarina",8),row("CHAOS","Ashe",3)])))
+            }
+            "/lol-summoner/v1/alias/lookup" if path.ends_with("gameName=SamplePeer&tagLine=CN1") => {
+                Some((200,json!({"puuid":"10000000-0000-4000-8000-000000000002"})))
+            }
+            "/lol-summoner/v2/summoners/puuid/10000000-0000-4000-8000-000000000002" => {
+                Some((200,json!({"puuid":"10000000-0000-4000-8000-000000000002",
+                    "accountId":43,"gameName":"SamplePeer","tagLine":"CN1","profileIconId":29,
+                    "summonerLevel":108,"privacy":"PUBLIC"})))
+            }
+            "/lol-match-history/v1/products/lol/10000000-0000-4000-8000-000000000002/matches" => {
+                if !path.ends_with("endIndex=49") { return None; }
+                requests.peer_pages += 1;
+                Some((200,json!({"platformId":"HN1","accountId":43,"games":{"games":[game(KIWI_GAME,true)]}})))
+            }
+            "/lol-ranked/v1/ranked-stats/10000000-0000-4000-8000-000000000002" => {
+                Some((200,json!({"queues":[],"queueMap":{"RANKED_SOLO_5x5":{
+                    "tier":"EMERALD","division":"III","leaguePoints":32
+                }}})))
+            }
             asset if asset.starts_with("/lol-game-data/assets/v1/champion-icons/") => {
                 if requests.pages > 0 {
                     requests.champion_images += 1;
@@ -481,6 +511,12 @@ impl HistoryFixture {
             "/lol-ranked/v1/ranked-stats/11111111-2222-4333-8444-555555555555" => {
                 requests.ranked += 1;
                 Some((200, json!({"queues":[],"queueMap":{}})))
+            }
+            GAMES if path.ends_with("endIndex=49") => {
+                requests.pages += 1;
+                let games = (FIRST_GAME..FIRST_GAME + 50).rev()
+                    .map(|id| game(id, false)).collect::<Vec<_>>();
+                Some((200, json!({"accountId":42,"platformId":"HN1","games":{"games":games}})))
             }
             GAMES => {
                 requests.pages += 1;
@@ -1372,6 +1408,48 @@ async fn check_persistent_artwork(app: &AppHandle) {
         .expect("close the isolated CDN regression window");
 }
 
+// A hidden controller can still answer eval calls. Check WebView2 itself on each transition.
+async fn check_surface(main: &WebviewWindow, visible: bool, playing: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW as LOW,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL as NORMAL,
+    };
+    use windows::core::{Interface, BOOL};
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+    let mut last = None;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let host = main.clone();
+            main.with_webview(move |view| unsafe {
+                let controller = view.controller();
+                let mut shown = BOOL::default();
+                controller.IsVisible(&mut shown).unwrap();
+                let foreground = GetForegroundWindow() == host.hwnd().unwrap().0;
+                let expected = if !visible || (playing && !foreground) { LOW } else { NORMAL };
+                let core = controller.CoreWebView2().unwrap();
+                let level_ok = core.cast::<ICoreWebView2_19>().map_or(true, |modern| {
+                    let mut level = NORMAL;
+                    modern.MemoryUsageTargetLevel(&mut level).unwrap();
+                    level == expected
+                });
+                let _ = tx.send((shown.as_bool(), level_ok, foreground));
+            }).unwrap();
+            let (shown, level_ok, foreground) = rx.await.unwrap();
+            let active = super::super::main_visible(main.app_handle());
+            let host_visible = main.is_visible().unwrap() && !main.is_minimized().unwrap();
+            last = Some((host_visible, shown, active, level_ok, foreground));
+            if shown == visible && level_ok && active == visible && host_visible == visible {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    }).await.unwrap_or_else(|_| panic!(
+        "expected visible={visible} playing={playing}, got (host, renderer, active, memory_ok, foreground)={last:?}"
+    ));
+}
+
 pub(super) async fn check(app: &AppHandle) {
     if std::env::var_os(CDN_ONLY).is_some() {
         check_persistent_artwork(app).await;
@@ -1830,9 +1908,17 @@ pub(super) async fn check(app: &AppHandle) {
             || {},
         )
         .await;
+        main.eval("document.querySelector('.n-modal-mask').click()").unwrap();
+        check_renderer(&main, "!document.querySelector('.notice-list') && !document.querySelector('.n-modal-mask')",
+            "dismiss the notice before testing the next page", || {}).await;
         println!("HKSLGT_NOTICE_OK: signed fixture rendered and marked read");
     }
     // Exercise the HTTPS sampler, renderer state bridge and role filter on the same page.
+    let live_reads = || {
+        let req = server.history.requests.lock().unwrap();
+        (req.score_reads, req.ranked, req.pages)
+    };
+    let (_, before_rank, before_pages) = live_reads();
     server.scene.lock().unwrap().phase = "InProgress";
     runtime.sample_fixture(app, &client).await;
     assert!(page_bool(&main, r#"(() => {
@@ -1844,8 +1930,8 @@ pub(super) async fn check(app: &AppHandle) {
     server.scene.lock().unwrap().live_game_data = Some(json!({
         "gameId": 82, "queue":{"id":2400,"gameMode":"KIWI"},
         "teamOne":[{"championId":55}],
-        "teamTwo":[{"championId":22},{"puuid":PLAYER}],
-        "playerChampionSelections":[{"puuid":PLAYER,"championId":103}]
+        "teamTwo":[{"championId":22,"teamParticipantId":42},{"puuid":PLAYER,"teamParticipantId":42}],
+        "playerChampionSelections":[{"puuid":PLAYER,"championId":103,"spell1Id":4,"spell2Id":32}]
     }));
     runtime.sample_fixture(app, &client).await;
     check_renderer(&main, r#"(() => {
@@ -1853,14 +1939,122 @@ pub(super) async fn check(app: &AppHandle) {
         return members.length === 3 && members[1].querySelector('b') &&
           members[1].textContent.includes('Ahri') && members[2].textContent.includes('Katarina')
     })()"#, "late lineup with own team first", || {}).await;
+    assert_eq!(live_reads(), (0, before_rank, before_pages), "loading the roster must not fetch player info");
+    assert!(page_bool(&main, r#"(() => {
+        const root = document.querySelector('.live-lineup')
+        if (root.querySelectorAll('.squad .grid').length !== 2 ||
+            root.querySelectorAll('.mine .spells span').length !== 2) return false
+        root.querySelector('.read-board').click()
+        root.querySelector('.read-board').click()
+        return true
+    })()"#, "request one scoreboard snapshot from the Akari cards").await);
+    check_renderer(&main, r#"(() => {
+        const root = document.querySelector('.live-lineup')
+        return root.querySelectorAll('.score').length === 3 &&
+          root.querySelector('.mine .score dd')?.textContent === '11' &&
+          root.querySelector('.mine .equipment span')?.title === 'Fixture item 3006'
+    })()"#, "join shuffled scores to the right side and render item order", || {}).await;
+    assert_eq!(live_reads(), (1, before_rank, before_pages));
+    main.eval("document.querySelector('.live-lineup .recent-tab').click()").unwrap();
+    check_renderer(&main, "!document.querySelector('.live-lineup .score')",
+        "switch from the scoreboard back to player history", || {}).await;
+    main.eval("document.querySelector('.live-lineup .mine .card-read').click()").unwrap();
+    check_renderer(&main, r#"(() => {
+        const card = document.querySelector('.live-lineup .mine')
+        const list = card.querySelector('[data-history-size="50"]')
+        const tags = card.querySelector('.native-tags')
+        return list && tags?.textContent.includes('50') &&
+          document.querySelector('.live-lineup .team-tags [data-party="A"]') &&
+          list.querySelector('[data-recent="0"]') && list.querySelectorAll('[data-recent]').length < 50
+    })()"#, "one request for 50 games, original party and streak tags, windowed list", || {}).await;
+    main.eval(r#"(() => {
+        const row = document.querySelector('.live-lineup .mine [data-recent]')
+        for (let p = row.parentElement; p && !p.classList.contains('member'); p = p.parentElement) {
+          if (p.scrollHeight > p.clientHeight && ['auto','scroll'].includes(getComputedStyle(p).overflowY)) {
+            p.scrollTop = p.scrollHeight
+            break
+          }
+        }
+    })()"#).unwrap();
+    check_renderer(&main, r#"!!document.querySelector('.live-lineup .mine [data-recent="49"]')"#,
+        "scroll within one card to the oldest match", || {}).await;
+    assert_eq!(live_reads(), (1, before_rank + 1, before_pages + 1));
+    main.eval("document.querySelector('.live-lineup .enemy .card-read').click()").unwrap();
+    check_renderer(&main, r#"(() => {
+        const peer = document.querySelector('.live-lineup .enemy .member')
+        return peer.textContent.includes('SamplePeer') && !peer.textContent.includes('CN1') &&
+          peer.querySelectorAll('[data-recent]').length === 1 &&
+          peer.querySelector('.native-subtitle').textContent.includes('32') &&
+          !!peer.querySelector('.native-stats') && !!peer.querySelector('.met-tag')
+    })()"#, "verified public opponent, single game and rank on the correct Akari card", || {}).await;
+    assert_eq!(server.history.requests.lock().unwrap().peer_pages, 1);
+    let details_before = server.history.requests.lock().unwrap().details;
+    main.eval("document.querySelector('.live-lineup .enemy [data-recent]').click()").unwrap();
+    check_renderer(&main, "document.querySelector('.recap')?.textContent.includes('6 / 3 / 19')",
+        "history preview uses the selected participant", || {}).await;
+    assert_eq!(server.history.requests.lock().unwrap().details, details_before);
+    main.eval("document.querySelector('.show-detail').click()").unwrap();
+    check_renderer(&main, r#"(() => {
+        const teams = document.querySelector('.detail-teams')
+        return teams?.querySelectorAll('tbody tr').length === 10 &&
+          teams.querySelectorAll('.focus').length === 1 &&
+          teams.querySelector('.focus').textContent.includes('6 / 3 / 19') &&
+          !teams.textContent.includes('Fixture player') &&
+          document.querySelector('.recap')?.textContent.includes('Akari')
+    })()"#, "on-demand anonymous teams and Rust score for one verified game", || {}).await;
+    main.eval("document.querySelector('.report-tools button').click()").unwrap();
+    check_renderer(&main, r#"document.querySelector('.player-report .native-tags')?.textContent.includes('Akari')
+         && document.querySelectorAll('.report-list button').length === 1"#,
+        "show scoring tags in the personal report", || {}).await;
+    main.eval("document.querySelector('.report-list button').click()").unwrap();
+    check_renderer(&main, "!!document.querySelector('.detail-teams')", "reuse a cached match", || {}).await;
+    assert_eq!(server.history.requests.lock().unwrap().details, details_before + 1);
+    main.eval("document.querySelector('.n-modal-mask').click()").unwrap();
+    check_renderer(&main, "!document.querySelector('.recap')", "dismiss history preview", || {}).await;
+    main.eval("document.querySelector('.live-lineup .read-board').click()").unwrap();
+    check_renderer(&main, "!!document.querySelector('.live-lineup .score')", "reuse local board", || {}).await;
+    main.eval("document.querySelector('.live-lineup .recent-tab').click()").unwrap();
+    check_renderer(&main, r#"!!document.querySelector('.live-lineup .mine [data-history-size="50"]') &&
+        !!document.querySelector('.live-lineup .enemy .met-tag')"#,
+        "switch tabs without repeating profile or history reads", || {}).await;
+    main.eval("document.querySelector('.live-lineup .roles-toggle').click()").unwrap();
+    check_renderer(&main, "!!document.querySelector('.live-lineup [data-role=assassin]')",
+        "open role comparison", || {}).await;
     assert!(page_bool(&main, r#"(() => {
         document.querySelector('.live-lineup [data-role=assassin]').click()
         return true
     })()"#, "filter champions by class").await);
     check_renderer(&main, "document.querySelectorAll('.live-lineup .member.matched').length === 2",
         "match both primary and secondary roles", || {}).await;
+    check_surface(&main, true, true).await;
+    main.minimize().unwrap();
+    check_surface(&main, false, true).await;
+    main.unminimize().unwrap();
+    check_surface(&main, true, true).await;
+    super::super::close_main(&main, "minimize-to-tray").unwrap();
+    check_surface(&main, false, true).await;
+    runtime.sample_fixture(app, &client).await;
+    super::super::show_main(app).unwrap();
+    check_surface(&main, true, true).await;
+    check_renderer(&main, r#"(() => {
+        const button = document.querySelector('.live-lineup [data-role=assassin]')
+        if (document.hidden || button?.getAttribute('aria-pressed') !== 'true') return false
+        button.scrollIntoView({ block: 'nearest' })
+        const r = button.getBoundingClientRect()
+        return button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
+    })()"#, "visible, hit-testable role filter after tray restore", || {}).await;
+    assert!(page_bool(&main, r#"(() => {
+        document.querySelector('.live-lineup [data-role=assassin]').click()
+        return true
+    })()"#, "clear the role filter after restore").await);
+    check_renderer(&main, "!!document.querySelector('.live-lineup') && !document.querySelector('.live-lineup .matched')",
+        "role click works after restore", || {}).await;
+    assert_eq!(live_reads(), (2, before_rank + 1, before_pages + 1));
+    assert_eq!(server.history.requests.lock().unwrap().peer_pages, 1);
+    println!("HKSLGT_LIVE_CARDS_OK: own and verified peer history, score, details, cache and tray");
     server.scene.lock().unwrap().phase = "None";
     runtime.sample_fixture(app, &client).await;
+    check_surface(&main, true, false).await;
     check_renderer(&main, "!!document.querySelector('.hk-game-status') && !document.querySelector('.live-lineup')",
         "clear previous teams even if the client retains the roster", || {}).await;
     server.scene.lock().unwrap().live_game_data = None;
