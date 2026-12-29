@@ -20,6 +20,13 @@
       <div v-if="player" class="player-result" role="status">
         <strong>{{ player.gameName }}<span v-if="player.tagLine"> #{{ player.tagLine }}</span></strong>
         <span>{{ english ? 'Level' : '等级' }} {{ player.summonerLevel }} · {{ player.sgpServerId }}</span>
+        <NButton v-if="canReadMastery" class="mastery-open" size="tiny" secondary @click="showMastery = true">
+          {{ english ? 'Champion mastery' : '英雄熟练度' }}
+        </NButton>
+        <PlayerNote v-if="!app.settings.streamerMode && player.noteTicket && player.note !== undefined"
+          :key="player.noteTicket" :name="player.gameName" :english="english" :note="player.note" :save="saveNote" />
+        <ChampionMasteryModal v-if="canReadMastery" v-model:show="showMastery" :puuid="player.puuid"
+          :player-name="player.gameName" />
       </div>
       <section v-if="player" class="recent-aram" aria-labelledby="recent-aram-title">
         <h2 id="recent-aram-title">{{ english ? 'Recent ARAM matches' : '近期大乱斗战绩' }}</h2>
@@ -58,6 +65,8 @@
 </template>
 
 <script setup lang="ts">
+import PlayerNote from './PlayerNote.vue'
+import ChampionMasteryModal from '@main-window/views/player-tabs/components/player-tab/widgets/ChampionMasteryModal.vue'
 import SearchPane from '@main-window/components/search-pane/SearchPane.vue'
 import { PlayerTabsRenderer } from '@main-window/shards/player-tabs'
 import LcuImage from '@renderer-shared/components/LcuImage.vue'
@@ -68,7 +77,7 @@ import { championIconUri } from '@renderer-shared/shards/league-client/game-data
 import { useLeagueClientStore } from '@renderer-shared/shards/league-client/store'
 import { useSgpStore } from '@renderer-shared/shards/sgp/store'
 import { NButton, NInput } from 'naive-ui'
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
 
 const client = useLeagueClientStore()
 const app = useAppCommonStore()
@@ -111,6 +120,10 @@ type RecentMatch = {
   assists: number
 }
 type PlayerSummary = {
+  puuid: string
+  privacy: string
+  noteTicket?: number
+  note?: string | null
   gameName: string
   tagLine: string
   sgpServerId: string
@@ -132,6 +145,19 @@ const outcomeText = {
   remake: ['重开', 'Remake'],
   abort: ['中止', 'Aborted']
 }
+const showMastery = ref(false)
+const canReadMastery = computed(() => !app.settings.streamerMode && player.value?.puuid &&
+  (player.value.privacy === 'PUBLIC' || player.value.puuid === client.summoner.me?.puuid))
+watch(canReadMastery, allowed => { if (!allowed) showMastery.value = false }, { flush: 'sync' })
+onDeactivated(() => { showMastery.value = false })
+
+async function saveNote(text: string | null) {
+  const target = player.value
+  if (!target?.noteTicket || target.note === undefined || app.settings.streamerMode) throw new Error('Invalid player')
+  const result = await ipc.call<{note: string | null}>('player-search-main', 'saveNote', target.noteTicket, text)
+  if (player.value === target) target.note = result.note
+}
+
 let lookupId = 0
 
 watch(nativeSession, () => {

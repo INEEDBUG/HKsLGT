@@ -1,6 +1,6 @@
 use crate::{
     client_launchers::{self, Launcher},
-    client_runtime::{client_from_view, monitor, ClientRuntime, CLIENT},
+    client_runtime::{client_from_view, monitor, ClientRuntime, NoteCard, CLIENT},
     lcu::{game_art::GameArtPath, player_tab_read::PlayerTabRead},
     opgg_window::{self, OpggPreferences, OpggWindow},
     profile::DesktopProfile,
@@ -577,6 +577,10 @@ async fn league_call(
             .and_then(|items| items.iter().map(Value::as_u64).collect::<Option<Vec<_>>>())
             .ok_or("对局战绩引用无效。")?;
         return Ok(response(match (method.as_str(), args.as_slice()) {
+            ("saveNote", [_, ticket, note, _]) => {
+                let ticket = ticket.as_u64().filter(|id| tickets.contains(id)).ok_or("玩家引用已失效。")?;
+                client.save_note(&profile, NoteCard::Live { game, ticket }, note).await
+            }
             ("readDetail", [_, ticket, index, _]) => {
                 let ticket = ticket.as_u64().filter(|id| tickets.contains(id)).ok_or("战绩引用已失效。")?;
                 let index = index.as_u64().filter(|n| *n < 50).ok_or("无效战绩位置。")?;
@@ -587,6 +591,12 @@ async fn league_call(
                 let slot = slot.as_u64().filter(|n| *n < 10).ok_or("无效位置。")?;
                 let champion = id.as_u64().filter(|n| (1..100_000).contains(n)).ok_or("缺少英雄编号。")?;
                 client.read_live_player(game, side as usize, slot as usize, champion as u32, &tickets).await
+                    .map(|mut data| {
+                        if let Some(ticket) = data["ticket"].as_u64() {
+                            client.attach_note(&profile, NoteCard::Live { game, ticket }, &mut data);
+                        }
+                        data
+                    })
             }
             ("readSelf", [_, id, _]) => {
                 let champion = id.as_u64().and_then(|n| u32::try_from(n).ok())
@@ -596,13 +606,28 @@ async fn league_call(
             _ => return Err("无效的对局请求。".into()),
         }));
     }
+    if namespace == "player-search-main" && method == "saveNote" && window.label() == "main" {
+        let [ticket, note] = args.as_slice() else {
+            return Err("无效的备注请求。".into());
+        };
+        let ticket = ticket.as_u64().ok_or("缺少玩家查询记录。")?;
+        if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(true) {
+            return Err("请在主窗编辑玩家备注。".into());
+        }
+        return Ok(response(client.save_note(&profile, NoteCard::Search(ticket), note).await));
+    }
     if namespace == "player-search-main" && method == "lookup" && window.label() == "main" {
         let [shard, input] = args.as_slice() else {
             return Err("缺少玩家查询条件。".into());
         };
         let shard = shard.as_str().ok_or("缺少区服。")?;
         let input = input.as_str().ok_or("缺少玩家名称和标签。")?;
-        return Ok(response(client.lookup_player(shard, input).await));
+        return Ok(response(client.lookup_player(shard, input).await.map(|mut data| {
+            if let Some(ticket) = data["noteTicket"].as_u64() {
+                client.attach_note(&profile, NoteCard::Search(ticket), &mut data);
+            }
+            data
+        })));
     }
     if namespace == "player-history-main" && method == "read" && window.label() == "main" {
         let [path, params] = args.as_slice() else {

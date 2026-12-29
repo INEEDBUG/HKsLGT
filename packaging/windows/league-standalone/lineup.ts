@@ -9,7 +9,14 @@ export type BoardRow = {
 }
 export type Board = Array<Array<BoardRow | null>>
 type Rank = { tier: string; division: string; lp: number }
+export type Mastery = {
+  championId: number; championLevel: number; championPoints: number
+  championSeasonMilestone?: number; highestGrade?: string; lastPlayTime?: number
+  championPointsSinceLastLevel?: number; championPointsUntilNextLevel?: number; tokensEarned?: number
+}
 export type LiveSelf = {
+  mastery: Mastery[] | null
+  note?: string | null
   ticket?: number
   gameName?: string
   summonerLevel?: number
@@ -82,7 +89,21 @@ export function gameLabel(mode: RecentGame['gameMode'], english: boolean) {
   return english ? 'ARAM' : '极地大乱斗'
 }
 
+// Rust supplies both rankings. Keep champions outside the recent sample unscored.
+export function championUsage(recent: PlayerAnalysis['usage'], rows: Mastery[] | null | undefined, preferMastery: boolean) {
+  if (rows?.length && (preferMastery || !recent.length)) {
+    return rows.slice(0, 9).map(mastery => ({
+      id: mastery.championId, mastery, recent: recent.find(r => r.id === mastery.championId)
+    }))
+  }
+  return recent.slice(0, 9).map(r => ({
+    id: r.id, mastery: rows?.find(m => m.championId === r.id), recent: r
+  }))
+}
+
 export type LiveCard = {
+  usage: ReturnType<typeof championUsage>
+  currentMastery?: Mastery
   name: string
   championId: number | null
   level?: number

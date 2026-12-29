@@ -339,6 +339,11 @@
 .hk-history .hk-history-content { max-inline-size: 100%; padding-top: 12px; }
 .hk-history .hk-history-content > :first-child { height: 92px; margin-bottom: 8px; }
 .hk-history .match-history-pagination { max-width: 100%; flex-wrap: wrap; }
+.hk-mastery.n-modal {
+  width: min(700px, calc(100vw - 32px)); max-height: calc(100vh - 32px);
+  box-sizing: border-box; backdrop-filter: var(--hk-blur);
+  background: var(--hk-glass), var(--hk-shelf); border-radius: var(--hk-corner); box-shadow: var(--hk-bevel);
+}
 .hk-match-preview.n-modal {
   width: min(840px, calc(100vw - 24px)); padding: clamp(8px,2vw,24px); box-sizing: border-box;
   background: var(--hk-shelf); border-radius: var(--hk-corner); box-shadow: var(--hk-bevel);

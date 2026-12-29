@@ -2,6 +2,7 @@
 //! The game endpoint is shared across local clients, so ambiguity is unsafe.
 use super::{known_puuid, ClientInstance, ClientRuntime, HistorySession, RuntimeState, Value};
 use crate::lcu::{live_details, player_tab_read::PlayerTabRead, LiveRecentMatch};
+use crate::profile::DesktopProfile;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -15,7 +16,15 @@ const PLAYER_UNAVAILABLE: &str = "当前无法确认该玩家的公开资料。"
 pub(super) struct LiveSamples {
     owner: Option<(HistorySession, u64, Value)>,
     next: u64,
-    rows: BTreeMap<u64, (String, Vec<LiveRecentMatch>)>,
+    rows: BTreeMap<u64, LiveCard>,
+}
+
+struct LiveCard {
+    key: String,
+    games: Vec<LiveRecentMatch>,
+    // Only the verified public lookup can provide an identity. It must
+    // never be serialized to the live renderer or inferred from a name.
+    peer: Option<String>,
 }
 
 impl LiveSamples {
@@ -29,12 +38,17 @@ impl LiveSamples {
         tickets: &[u64],
         key: String,
         games: Vec<LiveRecentMatch>,
+        peer: Option<String>,
     ) -> (u64, BTreeMap<String, Vec<LiveRecentMatch>>) {
         self.rows.retain(|id, _| tickets.contains(id));
-        let mut visible: BTreeMap<_, _> = self.rows.values().cloned().collect();
+        let mut visible: BTreeMap<_, _> = self
+            .rows
+            .values()
+            .map(|r| (r.key.clone(), r.games.clone()))
+            .collect();
         self.next += 1;
         visible.insert(key.clone(), games.clone());
-        self.rows.insert(self.next, (key, games));
+        self.rows.insert(self.next, LiveCard { key, games, peer });
         (self.next, visible)
     }
 }
@@ -60,7 +74,111 @@ impl RuntimeState {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum NoteCard {
+    Live { game: u64, ticket: u64 },
+    Search(u64),
+}
+
+const NOTE_CHANGED: &str = "当前账号或玩家资料已变化，请重新读取。";
+const NOTE_FAILED: &str = "本地备注保存失败，请重试。";
+
+impl RuntimeState {
+    fn note_owner(&self, card: NoteCard) -> Option<(HistorySession, String)> {
+        let (session, player) = match card {
+            NoteCard::Live { game, ticket } => {
+                let (session, active_game, _) = self.live_samples.owner.as_ref()?;
+                if game != *active_game || !self.live_samples_current() {
+                    return None;
+                }
+                let row = self.live_samples.rows.get(&ticket)?;
+                (session, row.peer.as_ref()?)
+            }
+            NoteCard::Search(expected) => {
+                let (session, player) = self.note_search.as_ref()?;
+                if expected != self.note_search_ticket {
+                    return None;
+                }
+                (session, player)
+            }
+        };
+        let current = self.history_session()?;
+        (session == &current && !player.eq_ignore_ascii_case(&session.player))
+            .then(|| (current, player.clone()))
+    }
+}
+
 impl ClientRuntime {
+    fn note_binding(&self, card: NoteCard) -> Option<(HistorySession, String)> {
+        self.state.lock().ok()?.note_owner(card)
+    }
+
+    pub(crate) fn attach_note(&self, profile: &DesktopProfile, card: NoteCard, data: &mut Value) {
+        let Some((session, peer)) = self.note_binding(card) else {
+            return;
+        };
+        let Some(text) = profile.database.lock().ok().and_then(|db| {
+            db.player_note(
+                &session.player,
+                &peer,
+                &session.shard.region,
+                &session.shard.rso_platform,
+            )
+            .ok()
+        }) else {
+            return;
+        };
+        // A failed read must never look like an empty, editable note.
+        if self.note_binding(card) == Some((session, peer)) {
+            data["note"] = Value::from(text);
+        }
+    }
+
+    pub(crate) async fn save_note(
+        &self,
+        profile: &DesktopProfile,
+        card: NoteCard,
+        input: &Value,
+    ) -> Result<Value, &'static str> {
+        let text = match input {
+            Value::String(v) if !v.trim().is_empty() && v.chars().count() <= 500 => {
+                Some(v.as_str())
+            }
+            Value::Null => None,
+            _ => return Err("请输入 1 至 500 个字符。"),
+        };
+        let binding = self.note_binding(card).ok_or(NOTE_CHANGED)?;
+        let (session, peer) = &binding;
+        let client = self
+            .selected_client()
+            .filter(|c| c.instance == session.instance)
+            .ok_or(NOTE_CHANGED)?;
+        let target = client.target().map_err(|_| NOTE_CHANGED)?;
+        // The snapshot is polled. Check the actual signed-in account before
+        // persisting, and recheck the retained card after the asynchronous read.
+        let observed = self
+            .transport
+            .read_player_search_shard(&target, &session.player)
+            .await
+            .map_err(|_| NOTE_CHANGED)?;
+        if observed != session.shard
+            || !client.alive()
+            || self.note_binding(card).as_ref() != Some(&binding)
+        {
+            return Err(NOTE_CHANGED);
+        }
+        let db = profile.database.lock().map_err(|_| NOTE_FAILED)?;
+        db.set_player_note(
+            &session.player,
+            peer,
+            &session.shard.region,
+            &session.shard.rso_platform,
+            text,
+        )
+        .map_err(|_| NOTE_FAILED)?;
+        Ok(serde_json::json!({"note": text}))
+    }
+
     // Accept an acknowledged card and a row number, never a client-supplied
     // historical game ID. A detailed read has the same lifetime as the card.
     pub(crate) async fn read_live_detail(
@@ -83,7 +201,7 @@ impl ClientRuntime {
             {
                 return Err(MISSING);
             }
-            let (_, games) = state.live_samples.rows.get(&ticket).ok_or(MISSING)?;
+            let games = &state.live_samples.rows.get(&ticket).ok_or(MISSING)?.games;
             (
                 state.history_session().ok_or(MISSING)?,
                 lineup.clone(),
@@ -131,7 +249,7 @@ impl ClientRuntime {
                 return Err(MISSING);
             }
             let cache = &mut state.live_samples;
-            let (_, games) = cache.rows.get_mut(&ticket).ok_or(MISSING)?;
+            let games = &mut cache.rows.get_mut(&ticket).ok_or(MISSING)?.games;
             let row = games.get_mut(index).ok_or(MISSING)?;
             row.performance = performance;
             row.team_id = Some(team_id);
@@ -139,7 +257,7 @@ impl ClientRuntime {
                 .rows
                 .iter()
                 .filter(|(id, _)| tickets.contains(id))
-                .map(|(_, entry)| entry.clone())
+                .map(|(_, entry)| (entry.key.clone(), entry.games.clone()))
                 .collect()
         };
         let analysis = super::live_analysis::analyze(&visible, &format!("{side}/{slot}"), &parties);
@@ -150,13 +268,12 @@ impl ClientRuntime {
         &self,
         game: u64,
         session: &HistorySession,
-        peer: Option<(usize, usize)>,
+        peer: Option<(usize, usize, String)>,
         tickets: &[u64],
         (mut card, recent): (Value, Option<Vec<LiveRecentMatch>>),
     ) -> Result<Value, &'static str> {
-        let Some(games) = recent else {
-            return Ok(card);
-        };
+        // A missing history must not hide a verified player's mastery or note.
+        let games = recent.unwrap_or_default();
         let (ticket, visible, local, parties) = {
             let mut state = self.state.lock().map_err(|_| PLAYER_UNAVAILABLE)?;
             let current = state
@@ -182,7 +299,9 @@ impl ClientRuntime {
                 }
                 None => Vec::new(),
             };
-            let key = peer.map_or_else(|| local.clone(), |(s, i)| format!("{s}/{i}"));
+            let key = peer
+                .as_ref()
+                .map_or_else(|| local.clone(), |(s, i, _)| format!("{s}/{i}"));
             let owner = (current, game, lineup.clone());
             let cache = &mut state.live_samples;
             if !cache.owner.as_ref().is_some_and(|(session, game, roster)| {
@@ -191,7 +310,7 @@ impl ClientRuntime {
                 cache.clear();
                 cache.owner = Some(owner);
             }
-            let (ticket, visible) = cache.collect(tickets, key, games);
+            let (ticket, visible) = cache.collect(tickets, key, games, peer.map(|p| p.2));
             (ticket, visible, local, parties)
         };
         card["ticket"] = Value::from(ticket);
@@ -337,7 +456,7 @@ impl ClientRuntime {
             return Err(PLAYER_UNAVAILABLE);
         }
         let target = client.target().map_err(|_| PLAYER_UNAVAILABLE)?;
-        let card = tokio::time::timeout(
+        let (card, player) = tokio::time::timeout(
             Duration::from_secs(5),
             self.transport
                 .read_live_player_data(&target, &session.player, &session.shard, &alias),
@@ -361,7 +480,7 @@ impl ClientRuntime {
         {
             return Err(PLAYER_UNAVAILABLE);
         }
-        self.attach_live_analysis(game_id, &session, Some((side, slot)), tickets, card)
+        self.attach_live_analysis(game_id, &session, Some((side, slot, player)), tickets, card)
     }
 }
 
@@ -373,14 +492,15 @@ mod tests {
     #[test]
     fn a_cancelled_refresh_is_not_counted_and_new_games_forget_old_tickets() {
         let mut cache = LiveSamples::default();
-        let (first, _) = cache.collect(&[], "0/1".into(), vec![]);
-        let (late, _) = cache.collect(&[first], "0/2".into(), vec![]);
-        let (_, shown) = cache.collect(&[first], "0/0".into(), vec![]);
+        let (first, _) = cache.collect(&[], "0/1".into(), vec![], Some("peer".into()));
+        let (late, _) = cache.collect(&[first], "0/2".into(), vec![], Some("other".into()));
+        let (_, shown) = cache.collect(&[first], "0/0".into(), vec![], None);
+        assert_eq!(cache.rows[&first].peer.as_deref(), Some("peer"));
         assert_eq!(shown.len(), 2);
         assert!(!shown.contains_key("0/2"));
         assert!(!cache.rows.contains_key(&late));
         cache.clear();
-        let (new, shown) = cache.collect(&[first], "1/1".into(), vec![]);
+        let (new, shown) = cache.collect(&[first], "1/1".into(), vec![], None);
         assert_ne!(new, first);
         assert_eq!(shown.len(), 1);
     }

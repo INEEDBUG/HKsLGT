@@ -15,6 +15,11 @@
           <button v-if="boardMode" type="button" :disabled="busyBoard" @click="readBoard">
             <NIcon :component="Renew" />{{ busyBoard ? (english ? 'Loading…' : '读取中…') : (english ? 'Refresh' : '刷新') }}
           </button>
+          <button v-if="!boardMode && hasMastery" type="button" class="usage-toggle"
+            :aria-pressed="preferMastery" @click="preferMastery = !preferMastery">
+            {{ preferMastery ? (english ? 'By mastery' : '按熟练度') : (english ? 'Recently played' : '近期常用') }}
+            <NIcon :component="Renew" />
+          </button>
           <button type="button" class="roles-toggle" :aria-expanded="rolesOpen" @click="rolesOpen = !rolesOpen">
             {{ english ? 'Roles' : '职业分布' }}
             <NIcon :component="rolesOpen ? ChevronUp : ChevronDown" />
@@ -109,6 +114,24 @@
                   <LcuImage :src="icon('summonerSpells',id)" :alt="assetName('summonerSpells',id)" />
                 </span>
               </div>
+            </div>
+            <div class="personal-line" v-if="!boardMode && profiles[member.key]">
+              <NPopover v-if="profiles[member.key].mastery?.length" :delay="100">
+                <template #trigger>
+                  <button class="mastery-open" type="button" @click.stop="masteryKey = member.key">
+                    {{ english ? 'Mastery' : '熟练度' }}
+                    <b v-if="cards[member.key].currentMastery">{{ cards[member.key].currentMastery.championLevel }}{{ english ? '' : ' 级' }}</b>
+                    <span aria-hidden="true">›</span>
+                  </button>
+                </template>
+                <b>{{ member.name }}</b>
+                <ChampionMasteryContent v-if="cards[member.key].currentMastery" :mastery="cards[member.key].currentMastery" />
+                <p v-else>{{ english ? 'No mastery for this champion' : '当前英雄暂无熟练度记录' }}</p>
+              </NPopover>
+              <span v-else>{{ profiles[member.key].mastery ? (english ? 'No mastery' : '暂无熟练度') : (english ? 'Mastery unavailable' : '熟练度暂不可用') }}</span>
+              <PlayerNote v-if="!streamer && !member.self && profiles[member.key].note !== undefined"
+                :key="profiles[member.key].ticket" :name="cards[member.key].name" :english="english"
+                :note="profiles[member.key].note" :save="text => saveNote(member.key, text)" />
             </div>
           </template>
           <template #met>
@@ -270,6 +293,8 @@
           <p v-if="readError" role="status">{{ english ? 'Could not verify the match. Previous results retained.' : '该场数据暂时无法核实，已保留已有分析。' }}</p>
         </section>
       </NModal>
+      <ChampionMasteryModal :show="!!masteryKey" puuid="" :rows="profiles[masteryKey]?.mastery ?? []"
+        :player-name="cards[masteryKey]?.name" @update:show="show => { if (!show) masteryKey = '' }" />
     </main>
   </div>
 </template>
@@ -288,7 +313,10 @@ import LcuImage from '@renderer-shared/components/LcuImage.vue'
 import { useInstance } from '@renderer-shared/shards'
 import { AkariIpcRenderer } from '@renderer-shared/shards/ipc'
 import { useLeagueClientStore } from '@renderer-shared/shards/league-client/store'
-import { analyzeLineup, rankText, roleLabels, gameLabel, displayGroups, type LiveAnalysis, type LiveReply, type MatchDetail, type MatchRow, type LiveCard, type RecentGame, type NativeLineup, type Role, type Board, type LiveSelf } from './lineup'
+import PlayerNote from './PlayerNote.vue'
+import ChampionMasteryModal from '@main-window/views/player-tabs/components/player-tab/widgets/ChampionMasteryModal.vue'
+import { ChampionMasteryContent } from '@renderer-shared/components/champion-analysis'
+import { championUsage, analyzeLineup, rankText, roleLabels, gameLabel, displayGroups, type LiveAnalysis, type LiveReply, type MatchDetail, type MatchRow, type LiveCard, type RecentGame, type NativeLineup, type Role, type Board, type LiveSelf } from './lineup'
 
 const props = defineProps<{ lineup: NativeLineup; english: boolean }>()
 const client = useLeagueClientStore()
@@ -298,6 +326,9 @@ const board = shallowRef<Board>()
 const app = useAppCommonStore()
 const streamer = computed(() => app.settings.streamerMode)
 const profiles = shallowRef<Record<string, LiveSelf>>({})
+const masteryKey = ref('')
+const preferMastery = ref(false)
+const hasMastery = computed(() => Object.values(profiles.value).some(p => p.mastery?.length))
 const analysis = shallowRef<LiveAnalysis>()
 const groups = computed(() => streamer.value ? [] : displayGroups(analysis.value, props.lineup))
 const failed = ref<Record<string, boolean>>({})
@@ -347,6 +378,7 @@ let revision = 0
 let active = true
 function cancelPending() {
   ++revision
+  masteryKey.value = ''
   busyBoard.value = false
   stopQueue()
   closeReport()
@@ -465,14 +497,20 @@ const cards = computed(() => {
     const games = boardMode.value ? [] : data?.recentAram || []
     const rank = boardMode.value ? null : data?.ranked ?? null
     const group = boardMode.value ? undefined : groups.value.find(g => g.players.includes(member.key))
+    const player = games.length ? analysis.value?.players[member.key] ?? null : null
     result[member.key] = {
+      currentMastery: data?.mastery?.find(r => r.championId === member.id),
+      usage: boardMode.value ? [] : championUsage(player?.usage ?? [], data?.mastery, preferMastery.value),
       championId: member.id, name, english: props.english, rank,
       level: data?.summonerLevel ?? me?.summonerLevel,
       subtitle: rank ? rankText(rank, props.english) : roleText(member) || '—',
-      games, analysis: games.length ? analysis.value?.players[member.key] ?? null : null,
+      games, analysis: player,
       group, groupNote: group && groupLabel(group),
       preview: game => openReport(member.key, games.indexOf(game)),
-      byChampion: id => openReport(member.key, -1, id),
+      byChampion: id => {
+        if (games.some(g => g.championId === id)) openReport(member.key, -1, id)
+        else if (data?.mastery?.length) masteryKey.value = member.key
+      },
       open: () => {
         if (boardMode.value) showHistory()
         if (!canRead(member)) return
@@ -509,10 +547,15 @@ async function readMembers(members: Member[], side?: number) {
           ? await ipc.call<LiveReply>('league-live-main', 'readSelf', gameId.value, member.id, tickets)
           : await ipc.call<LiveReply>('league-live-main', 'readPlayer', gameId.value, member.side, member.slot, member.id, tickets)
         if (token !== queue) return
-        if (info.recentAram && next) {
+        if (!info.recentAram && profiles.value[key]?.recentAram?.length) {
+          // Keep the acknowledged ticket and its analysis if a refresh fails.
+          failed.value[key] = true
+          continue
+        }
+        if (info.ticket && next) {
           profiles.value = { ...profiles.value, [key]: info }
           analysis.value = next
-        } else if (info.ranked && !profiles.value[key]) {
+        } else if ((info.ranked || info.mastery) && !profiles.value[key]) {
           profiles.value = { ...profiles.value, [key]: info }
         }
         if (!info.recentAram) failed.value[key] = true
@@ -525,6 +568,16 @@ async function readMembers(members: Member[], side?: number) {
       loadingKey.value = ''
       loadingSide.value = undefined
     }
+  }
+}
+
+async function saveNote(key: string, text: string | null) {
+  const info = profiles.value[key]
+  const game = gameId.value
+  if (streamer.value || !game || !info?.ticket || info.note === undefined) throw new Error('Invalid card')
+  const result = await ipc.call<{note: string | null}>('league-live-main', 'saveNote', game, info.ticket, text, activeTickets())
+  if (gameId.value === game && profiles.value[key] === info) {
+    profiles.value = { ...profiles.value, [key]: { ...info, note: result.note } }
   }
 }
 
@@ -668,7 +721,12 @@ button:focus-visible, .member :deep([data-recent]:focus-visible) { outline: 2px 
 .met-tag { background: #5cacea; color: #000; padding: 2px 4px; font-size: 11px; line-height: 11px; border-radius: 2px; }
 .squad .member.grouped { border-style: solid; border-width: 1px; padding: 9px; }
 .member :deep(.native-tags) { min-height: 15px; gap: 3px; }
-.member :deep(.native-usage > div) { min-width: 0; height: auto; aspect-ratio: 1; }
+.personal-line { display: flex; align-items: center; justify-content: space-between; gap: 4px; flex-wrap: wrap;
+  margin-bottom: 4px; font-size: 11px; color: var(--hk-muted); }
+.mastery-open { padding: 1px 5px; line-height: 16px; gap: 4px; font-size: 11px; background: var(--hk-tint); color: var(--hk-action); border-radius: 5px; }
+.mastery-open:hover { background: var(--hk-hover); }
+.actions .usage-toggle[aria-pressed=true] { box-shadow: inset 0 0 0 1px var(--hk-action); }
+.member :deep(.native-usage > div) { cursor: pointer; min-width: 0; height: auto; aspect-ratio: 1; }
 .member :deep(.native-history) { max-height: var(--list-height, 180px); }
 .member :deep([data-history-size]) { overscroll-behavior-y: contain; }
 .member :deep([data-recent]) { margin-right: 8px; }

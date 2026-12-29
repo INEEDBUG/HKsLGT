@@ -2,6 +2,7 @@
 
 use super::{
     live_details::LiveParticipantExtras,
+    live_mastery::ChampionMastery,
     live_performance::Performance,
     player_search::{PlayerSearchShard, Puuid},
     LcuError, LcuTarget, LcuTransport,
@@ -11,6 +12,7 @@ use maxgamestudio_league_core::aram_queue::AramMode;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::time::Duration;
+use tokio::time::{timeout_at, Instant};
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,6 +81,23 @@ fn solo_rank(data: &Value) -> Option<LiveRank<'_>> {
 }
 
 impl LcuTransport {
+    async fn read_live_card_extras(
+        &self,
+        target: &LcuTarget<'_>,
+        player: &Puuid,
+    ) -> (Option<Value>, Option<Vec<ChampionMastery>>) {
+        let deadline = Instant::now() + Duration::from_millis(1200);
+        let (rank, mastery) = join(
+            timeout_at(deadline, self.read_ranked_stats(target, player)),
+            timeout_at(deadline, self.read_champion_mastery(target, player)),
+        )
+        .await;
+        (
+            rank.ok().and_then(Result::ok),
+            mastery.ok().and_then(Result::ok),
+        )
+    }
+
     pub(crate) async fn read_live_self_data(
         &self,
         target: &LcuTarget<'_>,
@@ -86,15 +105,15 @@ impl LcuTransport {
         shard: &PlayerSearchShard,
     ) -> Result<(Value, Option<Vec<LiveRecentMatch>>), LcuError> {
         let own = Puuid::parse(own).ok_or(LcuError::InvalidPayload)?;
-        let rank = tokio::time::timeout(
-            Duration::from_millis(1200),
-            self.read_ranked_stats(target, &own),
-        );
-        let (rank, recent) = join(rank, self.read_live_self_aram(target, &own, shard)).await;
-        let rank = rank.ok().and_then(Result::ok);
+        let ((rank, mastery), recent) = join(
+            self.read_live_card_extras(target, &own),
+            self.read_live_self_aram(target, &own, shard),
+        )
+        .await;
         Ok((
             json!({
                 "ranked": rank.as_ref().and_then(solo_rank),
+                "mastery": mastery,
                 "recentAram": &recent,
             }),
             recent,
@@ -107,29 +126,22 @@ impl LcuTransport {
         own: &str,
         shard: &PlayerSearchShard,
         public_alias: &str,
-    ) -> Result<(Value, Option<Vec<LiveRecentMatch>>), &'static str> {
+    ) -> Result<((Value, Option<Vec<LiveRecentMatch>>), String), &'static str> {
         const UNAVAILABLE: &str = "无法确认该玩家的公开资料。";
         let public = self
             .lookup_public_live_player(target, own, shard, public_alias)
             .await
             .map_err(|_| UNAVAILABLE)?
             .ok_or(UNAVAILABLE)?;
-        let rank = tokio::time::timeout(
-            Duration::from_millis(1200),
-            self.read_ranked_stats(target, &public.player),
-        )
-        .await
-        .ok()
-        .and_then(Result::ok);
-        Ok((
-            json!({
-                "gameName": public.game_name,
-                "summonerLevel": public.summoner_level,
-                "ranked": rank.as_ref().and_then(solo_rank),
-                "recentAram": &public.recent_aram,
-            }),
-            public.recent_aram,
-        ))
+        let (rank, mastery) = self.read_live_card_extras(target, &public.player).await;
+        let card = json!({
+            "gameName": public.game_name,
+            "summonerLevel": public.summoner_level,
+            "ranked": rank.as_ref().and_then(solo_rank),
+            "mastery": mastery,
+            "recentAram": &public.recent_aram,
+        });
+        Ok(((card, public.recent_aram), public.player.0))
     }
 }
 

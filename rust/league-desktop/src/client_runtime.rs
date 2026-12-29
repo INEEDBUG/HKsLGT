@@ -53,6 +53,7 @@ mod lobby_automation;
 mod chat_automation;
 #[path = "live_board.rs"]
 mod live_board;
+pub(crate) use live_board::NoteCard;
 #[path = "live_analysis.rs"]
 mod live_analysis;
 
@@ -533,6 +534,8 @@ struct RuntimeState {
     draft_retirement: DraftRetirement,
     history_access: Option<HistoryAccess>,
     live_samples: live_board::LiveSamples,
+    note_search: Option<(HistorySession, String)>,
+    note_search_ticket: u64,
     opgg_checked_at: Option<Instant>,
 }
 
@@ -735,6 +738,9 @@ impl RuntimeState {
             self.snapshot = snapshot;
             if !self.live_samples_current() {
                 self.live_samples.clear();
+            }
+            if self.note_search.as_ref().is_some_and(|(owner, _)| self.history_session().as_ref() != Some(owner)) {
+                self.note_search = None;
             }
         }
         let active = self.snapshot.active.as_ref();
@@ -1917,7 +1923,7 @@ impl ClientRuntime {
         .await
         .map_err(|_| "玩家查询超时，请重试。")?
         .map_err(|error| error.to_string())?;
-        let state = self.state.lock().map_err(|_| "客户端状态不可用。")?;
+        let mut state = self.state.lock().map_err(|_| "客户端状态不可用。")?;
         let same_account = state.snapshot.active.as_ref().is_some_and(|active| {
             active.instance == instance
                 && active.summoner["puuid"].as_str() == Some(own_puuid.as_str())
@@ -1929,7 +1935,18 @@ impl ClientRuntime {
         if state.generation != generation || !same_account || !local.alive() {
             return Err("客户端或登录账号已变更，请重新查询。".to_owned());
         }
-        serde_json::to_value(result).map_err(|error| error.to_string())
+        let mut result = serde_json::to_value(result).map_err(|error| error.to_string())?;
+        // Use the same canonical UUID as the verified live card, keeping the
+        // original casing of the client's profile in the search response.
+        state.note_search = result["puuid"]
+            .as_str()
+            .filter(|id| result["privacy"] == "PUBLIC" && !id.eq_ignore_ascii_case(&own_puuid))
+            .and_then(|id| Some((state.history_session()?, id.to_ascii_lowercase())));
+        if state.note_search.is_some() {
+            state.note_search_ticket += 1;
+            result["noteTicket"] = Value::from(state.note_search_ticket);
+        }
+        Ok(result)
     }
 
     pub(crate) fn set_auto_connect(&self, enabled: bool) -> Result<(), &'static str> {

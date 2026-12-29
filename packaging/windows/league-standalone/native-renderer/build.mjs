@@ -512,6 +512,26 @@ ${placeholder}`]
     ["return new URL(uri, 'akari://league-client').href", `return new URL(uri, '${GAME_ART_ORIGIN}').href`]
   ])
   const playerTab = `${stagedSourcePrefix}src/renderer/src-main-window/views/player-tabs/components/player-tab`
+  // The native bridge only permits the verified, read-only mastery endpoint.
+  transforms.set(`${playerTab}/data/champion-mastery.ts`, [
+    [`const { data } = await lc.api.championMastery.getPlayerChampionMasteryTopN(
+        targetPuuid,
+        CHAMPION_MASTERY_TOP_COUNT
+      )`, 'const { data } = await lc.api.championMastery.getPlayerChampionMastery(targetPuuid)'],
+    ['championMastery.value = data', `championMastery.value = {
+        masteries: data.slice(0, CHAMPION_MASTERY_TOP_COUNT),
+        score: data.reduce((total, row) => total + row.championLevel, 0)
+      }`]
+  ])
+  transforms.set(`${playerTab}/widgets/ChampionMasteryModal.vue`, [
+    ['const { puuid, score } = defineProps<{', 'const { puuid, score, rows, playerName } = defineProps<{\n  rows?: Mastery[]\n  playerName?: string'],
+    ['class="flex h-[82vh] max-h-190 min-h-130 w-175', 'class="hk-mastery flex h-[82vh] max-h-190 w-175'],
+    ["{{ t('playerTabs.championMastery.modalTitle') }}", "{{ t('playerTabs.championMastery.modalTitle') }}<span v-if=\"playerName\"> · {{ playerName }}</span>"],
+    [':loading="isRefreshing"', 'v-if="!rows" :loading="isRefreshing"'],
+    ['return data.value.toSorted(', 'return rows ?? data.value.toSorted('],
+    ['if (isLoading.value) {', 'if (rows || isLoading.value) {'],
+    ["  parts.push(\n    t('playerTabs.championMastery.progress', {", "  if (mastery.championPointsSinceLastLevel != null && mastery.championPointsUntilNextLevel != null) parts.push(\n    t('playerTabs.championMastery.progress', {"]
+  ])
   transforms.set(`${playerTab}/data/match-history.ts`, [
     ['  page: Ref<MatchHistoryPage | null>\n', '  page: Ref<MatchHistoryPage | null>\n  loadFailed: Ref<boolean>\n'],
     ['  const page = ref<MatchHistoryPage | null>(null)', '  const page = ref<MatchHistoryPage | null>(null)\n  const loadFailed = ref(false)'],

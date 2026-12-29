@@ -24,6 +24,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 const PLAYER: &str = "11111111-2222-4333-8444-555555555555";
+const PEER: &str = "10000000-0000-4000-8000-000000000002";
+const PEER_NOTE: &str = "Offline matchup note";
 const GAMES: &str =
     "/lol-match-history/v1/products/lol/11111111-2222-4333-8444-555555555555/matches";
 const BUDGET: Duration = Duration::from_millis(1500);
@@ -217,6 +219,8 @@ struct HistoryRequests {
     catalog_reads: BTreeMap<&'static str, usize>,
     recover_catalogs: bool,
     ranked: usize,
+    own_mastery: usize,
+    peer_mastery: usize,
     score_reads: usize,
     peer_pages: usize,
     profiles: usize,
@@ -468,6 +472,14 @@ impl HistoryFixture {
                 requests.peer_pages += 1;
                 Some((200,json!({"platformId":"HN1","accountId":43,"games":{"games":[game(KIWI_GAME,true)]}})))
             }
+            "/lol-champion-mastery/v1/10000000-0000-4000-8000-000000000002/champion-mastery" => {
+                requests.peer_mastery += 1;
+                Some((200, json!([
+                    {"puuid":PEER,"championId":55,"championLevel":15,"championPoints":125000,
+                     "highestGrade":"S+","championSeasonMilestone":3,"tokensEarned":1},
+                    {"puuid":PEER,"championId":103,"championLevel":6,"championPoints":19200}
+                ])))
+            }
             "/lol-ranked/v1/ranked-stats/10000000-0000-4000-8000-000000000002" => {
                 Some((200,json!({"queues":[],"queueMap":{"RANKED_SOLO_5x5":{
                     "tier":"EMERALD","division":"III","leaguePoints":32
@@ -508,6 +520,13 @@ impl HistoryFixture {
                 {"id":1133,"augmentNameId":"ARAM_MagicMissile","nameTRA":"Magic Missile","simpleNameTRA":"",
                     "augmentSmallIconPath":asset_path(AUGMENT),"rarity":"kGold"}
             ]))),
+            "/lol-champion-mastery/v1/11111111-2222-4333-8444-555555555555/champion-mastery" => {
+                requests.own_mastery += 1;
+                Some((200, json!([
+                    {"puuid":PLAYER,"championId":103,"championLevel":8,"championPoints":34000},
+                    {"puuid":PLAYER,"championId":22,"championLevel":3,"championPoints":5800}
+                ])))
+            }
             "/lol-ranked/v1/ranked-stats/11111111-2222-4333-8444-555555555555" => {
                 requests.ranked += 1;
                 Some((200, json!({"queues":[],"queueMap":{}})))
@@ -1913,12 +1932,38 @@ pub(super) async fn check(app: &AppHandle) {
             "dismiss the notice before testing the next page", || {}).await;
         println!("HKSLGT_NOTICE_OK: signed fixture rendered and marked read");
     }
+    // The home list gets one participant per row. Only the selected game
+    // endpoint supplies both teams. Exercise the actual shared card here.
+    main.eval("document.querySelector('.menu-item[data-key=league-overview]').click()").unwrap();
+    check_renderer(&main, r#"(() => {
+        const rows = document.querySelectorAll('.recent-row')
+        return rows.length === 4 && Array.from(rows).every(row =>
+          row.querySelector('.recent-avatar img')?.naturalWidth > 0)
+    })()"#, "decoded recent champion icons on home", || {}).await;
+    let before_home_details = server.history.requests.lock().unwrap().details;
+    main.eval("document.querySelector('.recent-row').click()").unwrap();
+    check_renderer(&main, r#"(() => {
+        const card = document.querySelector('.hk-match-preview .hk-match-card')
+        return !!card?.querySelector('.hk-match-details') &&
+          card.textContent.includes('Fixture player 10') && card.textContent.includes('Fixture player 2')
+    })()"#, "home opens the same complete match card with ten players", || {}).await;
+    assert_eq!(server.history.requests.lock().unwrap().details, before_home_details + 1);
+    main.eval("document.querySelector('.n-modal-mask').click()").unwrap();
+    check_renderer(&main, "!document.querySelector('.hk-match-preview') && !document.querySelector('.n-modal-mask')",
+        "dismiss the shared match card", || {}).await;
+    println!("HKSLGT_HOME_MATCH_OK: four decoded portraits, one detail read and both teams");
     // Exercise the HTTPS sampler, renderer state bridge and role filter on the same page.
     let live_reads = || {
         let req = server.history.requests.lock().unwrap();
         (req.score_reads, req.ranked, req.pages)
     };
+    let mastery_reads = || {
+        let req = server.history.requests.lock().unwrap();
+        (req.own_mastery, req.peer_mastery)
+    };
     let (_, before_rank, before_pages) = live_reads();
+    let (before_own_mastery, before_peer_mastery) = mastery_reads();
+    let both_mastery_read = (before_own_mastery + 1, before_peer_mastery + 1);
     server.scene.lock().unwrap().phase = "InProgress";
     runtime.sample_fixture(app, &client).await;
     assert!(page_bool(&main, r#"(() => {
@@ -1940,6 +1985,8 @@ pub(super) async fn check(app: &AppHandle) {
           members[1].textContent.includes('Ahri') && members[2].textContent.includes('Katarina')
     })()"#, "late lineup with own team first", || {}).await;
     assert_eq!(live_reads(), (0, before_rank, before_pages), "loading the roster must not fetch player info");
+    assert_eq!(mastery_reads(), (before_own_mastery, before_peer_mastery),
+        "loading the roster must not request champion mastery");
     assert!(page_bool(&main, r#"(() => {
         const root = document.querySelector('.live-lineup')
         if (root.querySelectorAll('.squad .grid').length !== 2 ||
@@ -1955,6 +2002,8 @@ pub(super) async fn check(app: &AppHandle) {
           root.querySelector('.mine .equipment span')?.title === 'Fixture item 3006'
     })()"#, "join shuffled scores to the right side and render item order", || {}).await;
     assert_eq!(live_reads(), (1, before_rank, before_pages));
+    assert_eq!(mastery_reads(), (before_own_mastery, before_peer_mastery),
+        "opening the scoreboard must not request champion mastery");
     main.eval("document.querySelector('.live-lineup .recent-tab').click()").unwrap();
     check_renderer(&main, "!document.querySelector('.live-lineup .score')",
         "switch from the scoreboard back to player history", || {}).await;
@@ -1963,7 +2012,7 @@ pub(super) async fn check(app: &AppHandle) {
         const card = document.querySelector('.live-lineup .mine')
         const list = card.querySelector('[data-history-size="50"]')
         const tags = card.querySelector('.native-tags')
-        return list && tags?.textContent.includes('50') &&
+        return list && tags?.textContent.includes('50') && card.querySelector('.mastery-open') &&
           document.querySelector('.live-lineup .team-tags [data-party="A"]') &&
           list.querySelector('[data-recent="0"]') && list.querySelectorAll('[data-recent]').length < 50
     })()"#, "one request for 50 games, original party and streak tags, windowed list", || {}).await;
@@ -1979,16 +2028,60 @@ pub(super) async fn check(app: &AppHandle) {
     check_renderer(&main, r#"!!document.querySelector('.live-lineup .mine [data-recent="49"]')"#,
         "scroll within one card to the oldest match", || {}).await;
     assert_eq!(live_reads(), (1, before_rank + 1, before_pages + 1));
+    assert_eq!(mastery_reads(), (before_own_mastery + 1, before_peer_mastery),
+        "one self card load must fetch only the current player's mastery once");
     main.eval("document.querySelector('.live-lineup .enemy .card-read').click()").unwrap();
     check_renderer(&main, r#"(() => {
         const peer = document.querySelector('.live-lineup .enemy .member')
         return peer.textContent.includes('SamplePeer') && !peer.textContent.includes('CN1') &&
           peer.querySelectorAll('[data-recent]').length === 1 &&
           peer.querySelector('.native-subtitle').textContent.includes('32') &&
-          !!peer.querySelector('.native-stats') && !!peer.querySelector('.met-tag')
-    })()"#, "verified public opponent, single game and rank on the correct Akari card", || {}).await;
+          !!peer.querySelector('.native-stats') && !!peer.querySelector('.met-tag') &&
+          !!peer.querySelector('.mastery-open') && !!peer.querySelector('.note-button')
+    })()"#, "verified public opponent with one game, rank, mastery and note controls", || {}).await;
     assert_eq!(server.history.requests.lock().unwrap().peer_pages, 1);
+    assert_eq!(mastery_reads(), both_mastery_read,
+        "one verified peer card load must fetch the peer's mastery once");
+
     let details_before = server.history.requests.lock().unwrap().details;
+    // Identifying the opponent uses the second live player-list read.
+    let reads_before_note = live_reads();
+    assert_eq!(reads_before_note, (2, before_rank + 1, before_pages + 1));
+    main.eval("document.querySelector('.live-lineup .enemy .note-button').click()").unwrap();
+    let note_input = ".note-input:is(input, textarea), .note-input :is(input, textarea)";
+    check_renderer(
+        &main,
+        &format!("!!document.querySelector({note_input:?})"),
+        "the verified peer note editor",
+        || {},
+    ).await;
+    assert!(page_bool(&main, format!(r#"(() => {{
+        const input = document.querySelector({note_input:?})
+        if (!input) return false
+        input.value = {PEER_NOTE:?}
+        input.dispatchEvent(new Event('input', {{ bubbles: true }}))
+        return true
+    }})()"#), "edit the verified peer note").await);
+    check_renderer(&main, r#"(() => {
+        const save = document.querySelector('.note-save')
+        return !!save && !save.disabled
+    })()"#, "the peer note is ready to save", || {}).await;
+    main.eval("document.querySelector('.note-save').click()").unwrap();
+    check_renderer(&main, "!!document.querySelector('.live-lineup .enemy .tagged')",
+        "the opponent's note is marked as saved", || {}).await;
+    let saved_note = profile.database.lock().unwrap()
+        .player_note(PLAYER, PEER, "TENCENT", "HN1").unwrap();
+    assert_eq!(saved_note.as_deref(), Some(PEER_NOTE),
+        "read the exact note from the isolated profile database for this account and shard");
+    assert_eq!(live_reads(), reads_before_note, "saving must not refetch live data");
+    assert_eq!(mastery_reads(), both_mastery_read);
+    {
+        let reads = server.history.requests.lock().unwrap();
+        assert_eq!(reads.peer_pages, 1, "saving a note must not refetch peer history");
+        assert_eq!(reads.details, details_before, "saving a note must not fetch a match detail");
+    }
+    println!("HKSLGT_LIVE_MASTERY_NOTE_OK: one mastery read per card and a persisted peer note without extra history");
+
     main.eval("document.querySelector('.live-lineup .enemy [data-recent]').click()").unwrap();
     check_renderer(&main, "document.querySelector('.recap')?.textContent.includes('6 / 3 / 19')",
         "history preview uses the selected participant", || {}).await;
@@ -2050,6 +2143,8 @@ pub(super) async fn check(app: &AppHandle) {
     check_renderer(&main, "!!document.querySelector('.live-lineup') && !document.querySelector('.live-lineup .matched')",
         "role click works after restore", || {}).await;
     assert_eq!(live_reads(), (2, before_rank + 1, before_pages + 1));
+    assert_eq!(mastery_reads(), both_mastery_read,
+        "switching tabs and restoring from the tray must not repeat mastery reads");
     assert_eq!(server.history.requests.lock().unwrap().peer_pages, 1);
     println!("HKSLGT_LIVE_CARDS_OK: own and verified peer history, score, details, cache and tray");
     server.scene.lock().unwrap().phase = "None";

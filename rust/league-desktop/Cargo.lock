@@ -2209,7 +2209,7 @@ dependencies = [
 
 [[package]]
 name = "maxgamestudio-league-desktop"
-version = "1.0.1-beta.6"
+version = "1.0.1-beta.7"
 dependencies = [
  "base64 0.22.1",
  "futures-util",

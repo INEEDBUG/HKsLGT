@@ -16,6 +16,7 @@ const HISTORY: &str = "/lol-match-history/v1/products/lol/";
 const DETAIL: &str = "/lol-match-history/v1/games/";
 const TIMELINE: &str = "/lol-match-history/v1/game-timelines/";
 const RANKED: &str = "/lol-ranked/v1/ranked-stats/";
+const MASTERY: &str = "/lol-champion-mastery/v1/";
 const RECOMMENDED_POSITIONS: &str = "/lol-perks/v1/recommended-champion-positions";
 const MAX_PAGE_SIZE: u32 = 200;
 const MAX_GAME_ID: u64 = (1 << 53) - 1;
@@ -51,6 +52,7 @@ enum Read {
     Profile(Puuid),
     Matches(Puuid, Page),
     RankedStats(Puuid),
+    ChampionMastery(Puuid),
     RecommendedPositions,
     Detail(u64),
     Timeline(u64),
@@ -79,6 +81,12 @@ impl PlayerTabRead {
         }
         if !params.is_null() {
             return None;
+        }
+        if let Some(id) = path
+            .strip_prefix(MASTERY)
+            .and_then(|rest| rest.strip_suffix("/champion-mastery"))
+        {
+            return Some(Self(Read::ChampionMastery(Puuid::parse(id)?)));
         }
         let (path, id) = path.rsplit_once('/')?;
         let id_number = id.parse::<u64>().ok()?;
@@ -280,6 +288,16 @@ impl LcuTransport {
                     .ok_or(LcuError::UnexpectedStatus(404))?;
                 validate_page(reply, page, shard)
             }
+            Read::ChampionMastery(player) => {
+                self.authorize_tab_player(target, player, &own).await?;
+                let rows = tokio::time::timeout(
+                    Duration::from_millis(1200),
+                    self.read_champion_mastery(target, player),
+                )
+                .await
+                .map_err(|_| LcuError::Timeout)??;
+                serde_json::to_value(rows).map_err(|_| LcuError::InvalidPayload)
+            }
             Read::RankedStats(player) => {
                 self.authorize_tab_player(target, player, &own).await?;
                 self.read_ranked_stats(target, player).await
@@ -414,6 +432,21 @@ mod tests {
             "/lol-gameflow/v1/session",
         ] {
             assert!(PlayerTabRead::parse(invalid, &Value::Null).is_none());
+        }
+    }
+
+    #[test]
+    fn mastery_is_a_single_exact_read_with_no_params() {
+        let path = format!("{MASTERY}{PLAYER}/champion-mastery");
+        assert!(PlayerTabRead::parse(&path, &Value::Null).is_some());
+        assert!(PlayerTabRead::parse(&path, &json!({"count": 10})).is_none());
+        for invalid in [
+            format!("{path}/top"),
+            format!("{path}?x"),
+            format!("{MASTERY}../{PLAYER}/champion-mastery"),
+            format!("{MASTERY}local-player/champion-mastery"),
+        ] {
+            assert!(PlayerTabRead::parse(&invalid, &Value::Null).is_none());
         }
     }
 

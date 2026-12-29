@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { analyzeLineup, rankText, displayGroups, gameLabel } from '../lineup.ts'
+import { championUsage, analyzeLineup, rankText, displayGroups, gameLabel } from '../lineup.ts'
 
 const catalog = {
   22: { name: '艾希', roles: ['marksman', 'Support'] },
@@ -83,4 +83,22 @@ test('confirmed and inferred party labels follow original side and slot after te
   assert.deepEqual(displayGroups(undefined, {teams:[[],[]],local:null}), [])
   assert.equal(gameLabel('KIWI', false), '海克斯大乱斗')
   assert.equal(gameLabel('ARAM', true), 'ARAM')
+})
+
+test('usage preserves recent order or switches to mastery without inferring recent results', () => {
+  const rows = Array.from({ length: 12 }, (_, i) => ({ championId: i + 1, championLevel: 12 - i, championPoints: 4000 - i }))
+  const recent = [{ id: 4, count: 2 }, { id: 99, count: 1 }]
+  const normal = championUsage(recent, rows, false)
+  assert.deepEqual(normal.map(c => c.id), [4, 99])
+  assert.equal(normal[0].mastery, rows[3])
+  assert.equal(normal[1].mastery, undefined)
+  const byPoints = championUsage(recent, rows, true)
+  assert.equal(byPoints.length, 9)
+  assert.equal(byPoints[3].recent, recent[0])
+  assert.equal(byPoints[0].recent, undefined)
+  assert.deepEqual(championUsage([], rows, false).map(c => c.id), [1,2,3,4,5,6,7,8,9])
+  for (const empty of [null, [], undefined]) {
+    assert.deepEqual(championUsage(recent, empty, true).map(c => c.id), [4, 99])
+    assert.deepEqual(championUsage([], empty, true), [])
+  }
 })

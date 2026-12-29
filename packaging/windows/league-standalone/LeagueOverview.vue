@@ -25,8 +25,10 @@
           <span aria-hidden="true">{{ english ? 'Team' : '我方阵容' }}</span>
           <div v-for="member in lineup" :key="member.cellId" :class="{ own: member.isLocal }"
             :title="member.championId ? client.gameData.championName(member.championId) : phase">
-            <img v-if="member.championId" :src="LeagueClientRenderer.url(championIconUri(member.championId))"
-              :alt="client.gameData.championName(member.championId)" />
+            <template v-if="member.championId">
+              <span aria-hidden="true">{{ client.gameData.champions[member.championId]?.name?.slice(0, 2) || member.championId }}</span>
+              <LcuImage :src="championIconUri(member.championId)" :alt="client.gameData.championName(member.championId)" />
+            </template>
             <Glyph v-else name="more" />
           </div>
         </div>
@@ -145,7 +147,7 @@ const { openSettingsModal } = useMainWindowAppContext()
 const english = computed(() => app.settings.locale.startsWith('en'))
 
 import { AppCommonRenderer } from '@renderer-shared/shards/app-common'
-import { LeagueClientRenderer } from '@renderer-shared/shards/league-client'
+import LcuImage from '@renderer-shared/components/LcuImage.vue'
 import { championIconUri } from '@renderer-shared/shards/league-client/game-data-assets'
 import { PiniaMobxUtilsRenderer } from '@renderer-shared/shards/pinia-mobx-utils'
 import { NPopover } from 'naive-ui'
@@ -354,12 +356,14 @@ button.lookup-row { justify-content: flex-start; width: clamp(165px,17vw,248px);
   padding: 9px 14px; gap: 9px; border-radius: 17px;
   font-size: 12px; font-weight: 620;
 }
-.lineup span { padding-right: 4px; }
-.lineup div {
+.lineup > span { padding-right: 4px; }
+.lineup > div {
+  position: relative;
   width: clamp(31px,2.7vw,40px); aspect-ratio: 1; display: grid; place-items: center; overflow: hidden;
   border-radius: 50%; border: 1px solid #fff5; background: #13223f66;
 }
-.lineup img { width: 100%; height: 100%; object-fit: cover; }
+.lineup :deep(.lcu-image) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.lineup :deep(.lcu-image-placeholder) { display: none; }
 .lineup .own { outline: 2px solid #ffd277; outline-offset: 1px; }
 .hero-actions { margin-top: 10px; }
 .hero-actions button { min-height: 42px; padding-inline: 18px; }
@@ -422,7 +426,7 @@ footer :deep(.league-update) { flex-wrap: wrap; }
   .overview-panel { padding-block: 10px 5px; }
   .panel-head { padding-bottom: 6px; }
   .lineup { padding: 7px 10px; gap: 7px; }
-  .lineup span { display: none; }
+  .lineup > span { display: none; }
   footer { min-height: 38px; }
 }
 @media (max-width: 1080px) {

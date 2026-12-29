@@ -2,10 +2,11 @@
   <slot name="header" :options="modeOptions" :current="currentMode" :change-mode="changeMode" />
   <ol v-if="matches.length" class="recent-matches" :class="{ 'has-pages': currentMode.count > pageSize }">
     <li v-for="match in matches" :key="match.gameId" class="recent-entry">
-      <button type="button" class="recent-row" aria-haspopup="dialog" @click="selectedId = match.gameId">
+      <button type="button" class="recent-row" aria-haspopup="dialog"
+        :data-hkslgt-home-match-id="match.gameId" @click="openDetails(match.gameId)">
         <span class="recent-avatar" aria-hidden="true">
-          <img :key="match.championId" :src="LeagueClientRenderer.url(championIconUri(match.championId))"
-            alt="" draggable="false" referrerpolicy="no-referrer" @error="hideAvatar" />
+          <span class="recent-avatar-fallback">{{ client.gameData.champions[match.championId]?.name?.slice(0, 2) || match.championId }}</span>
+          <LcuImage :src="championIconUri(match.championId)" alt="" />
         </span>
         <span class="recent-champion">
           <strong :title="client.gameData.championName(match.championId)">
@@ -44,61 +45,36 @@
     <NButton v-if="status === 'unavailable'" size="small" @click="retry">{{ english ? 'Retry' : '重试' }}</NButton>
   </div>
 
-  <NModal :show="!!selected" preset="card" role="dialog" :aria-label="english ? 'Match details' : '对局详情'"
-    style="width: min(502px, calc(100vw - 32px))" @update:show="closeDetails">
-    <template #header>
-      <div v-if="selected" class="match-heading">
-        <img :src="LeagueClientRenderer.url(championIconUri(selected.championId))" alt=""
-          referrerpolicy="no-referrer" @error="hideAvatar" />
-        <span>{{ client.gameData.championName(selected.championId) }}</span>
-        <strong :data-outcome="selected.outcome">{{ outcomeText[selected.outcome][english ? 1 : 0] }}</strong>
-      </div>
-    </template>
-    <div v-if="selected" class="match-details">
-      <p>{{ modeName(selected.gameMode) }} · {{ matchDate.format(selected.gameCreation) }} · {{ durationText(selected.gameDuration) }}</p>
-      <dl>
-        <div><dt>{{ english ? 'Kills / Deaths / Assists' : '击杀 / 死亡 / 助攻' }}</dt>
-          <dd>{{ selected.kills }} / {{ selected.deaths }} / {{ selected.assists }}</dd></div>
-        <div><dt>{{ english ? 'Champion level' : '英雄等级' }}</dt><dd>{{ statText(selected.champLevel) }}</dd></div>
-        <div><dt>{{ english ? 'Damage to champions' : '对英雄伤害' }}</dt><dd>{{ statText(selected.totalDamageDealtToChampions) }}</dd></div>
-        <div><dt>{{ english ? 'Damage taken' : '承受伤害' }}</dt><dd>{{ statText(selected.totalDamageTaken) }}</dd></div>
-        <div><dt>{{ english ? 'Gold earned' : '获得金币' }}</dt><dd>{{ statText(selected.goldEarned) }}</dd></div>
-        <div><dt>{{ english ? 'Minions killed' : '击杀小兵' }}</dt><dd>{{ statText(selected.totalMinionsKilled) }}</dd></div>
-        <div v-for="group in buildGroups" :key="group.kind" class="match-build">
-          <dt>{{ group.label }}</dt>
-          <dd v-if="group.entries.length" class="build-grid">
-            <span v-for="(entry, slot) in group.entries" :key="slot" class="build-entry">
-              <LcuImage class="build-icon" :src="entry.icon" alt="" aria-hidden="true"
-                :fallback-kind="group.kind === 'items' ? 'item' : undefined" :fallback-id="entry.id" />
-              {{ entry.name }}
-            </span>
-          </dd>
-          <dd v-else>{{ english ? 'Not provided by the client' : '客户端未提供' }}</dd>
-        </div>
-      </dl>
-      <p v-if="status === 'unavailable'" role="status">{{ statusText }}</p>
-      <p>{{ english ? 'Your own stats from the League client. Names use the current catalog. Unknown entries show their ID.'
-        : '仅显示客户端提供的本人数据。名称来自当前目录，无法确认时显示编号。' }}</p>
-    </div>
-  </NModal>
+  <MatchPreviewer :show="selectedId !== null" :summary="previewSummary" :details="previewTimeline"
+    :puuid="previewPuuid || puuid" :hide-privacy="app.settings.streamerMode"
+    :loading-summary="loadingSummary" :loading-details="loadingTimeline" :shadowless="app.colorTheme === 'light'"
+    :aria-label="english ? 'Match details' : '对局详情'"
+    @update:show="updateDetailsVisibility" @load-details="loadTimeline"
+    @navigate-to-summoner-by-puuid="openPlayerHistory" />
 </template>
 
 <script setup lang="ts">
+import { PlayerTabsRenderer } from '@main-window/shards/player-tabs'
 import LcuImage from '@renderer-shared/components/LcuImage.vue'
+import MatchPreviewer from '@renderer-shared/components/match-preview/MatchPreviewer.vue'
 import { useInstance } from '@renderer-shared/shards'
+import { useAppCommonStore } from '@renderer-shared/shards/app-common/store'
 import { LeagueClientRenderer } from '@renderer-shared/shards/league-client'
 import { championIconUri } from '@renderer-shared/shards/league-client/game-data-assets'
 import { useLeagueClientStore } from '@renderer-shared/shards/league-client/store'
 import { useSgpStore } from '@renderer-shared/shards/sgp/store'
 import { computeWinResult, type WinResult } from '@shared/data-adapter/match-history/win-result'
+import type { LcuGameSummary, LcuGameTimeline, LcuOrSgpGameSummary } from '@shared/data-adapter/wrapper'
 import type { Game } from '@shared/types/league-client/match-history'
-import { NButton, NModal } from 'naive-ui'
-import { computed, onActivated, onDeactivated, onScopeDispose, ref, shallowRef, watch } from 'vue'
+import { NButton } from 'naive-ui'
+import { computed, nextTick, onActivated, onDeactivated, onScopeDispose, ref, shallowRef, watch } from 'vue'
 
 const props = defineProps<{ english: boolean }>()
 
+const app = useAppCommonStore()
 const client = useLeagueClientStore()
 const api = useInstance(LeagueClientRenderer).api.matchHistory
+const { navigateToTabByPuuid } = useInstance(PlayerTabsRenderer).useNavigateToTab()
 const sgp = useSgpStore()
 const puuid = computed(() => client.summoner.me?.puuid || '')
 const sessionKey = computed(() => {
@@ -118,13 +94,6 @@ type RecentMatch = Pick<Game, 'gameId' | 'gameCreation' | 'gameDuration'> & {
   kills: number
   deaths: number
   assists: number
-  champLevel: number | null
-  totalDamageDealtToChampions: number | null
-  totalDamageTaken: number | null
-  goldEarned: number | null
-  totalMinionsKilled: number | null
-  itemIds: number[]
-  augmentIds: number[]
 }
 
 const active = ref(true)
@@ -146,55 +115,108 @@ const offset = ref(0)
 const filtered = computed(() => page.value.filter(row => filter.value === 'all' || row.gameMode === filter.value))
 const matches = computed(() => filtered.value.slice(offset.value, offset.value + pageSize))
 const selectedId = ref<number | null>(null)
-const selected = computed(() => matches.value.find(match => match.gameId === selectedId.value))
+const previewSummary = shallowRef<LcuGameSummary | null>(null)
+const previewTimeline = shallowRef<LcuGameTimeline | null>(null)
+const previewPuuid = ref('')
+const loadingSummary = ref(false)
+const loadingTimeline = ref(false)
+let summaryRequest: AbortController | undefined
+let timelineRequest: AbortController | undefined
 
 function changeMode(key: ModeFilter) {
-  selectedId.value = null
+  closeDetails()
   filter.value = key
   offset.value = 0
 }
 
 function turnPage(direction: -1 | 1) {
   const next = offset.value + direction * pageSize
-  if (next >= 0 && next < filtered.value.length) offset.value = next
+  if (next >= 0 && next < filtered.value.length) {
+    closeDetails()
+    offset.value = next
+  }
 }
 
-function closeDetails(show: boolean) {
-  if (!show) selectedId.value = null
+function closeDetails() {
+  summaryRequest?.abort()
+  timelineRequest?.abort()
+  summaryRequest = undefined
+  timelineRequest = undefined
+  selectedId.value = null
+  previewSummary.value = null
+  previewTimeline.value = null
+  previewPuuid.value = ''
+  loadingSummary.value = false
+  loadingTimeline.value = false
+}
+
+function updateDetailsVisibility(show: boolean) {
+  if (!show) closeDetails()
+}
+
+function openPlayerHistory(player: string) {
+  closeDetails()
+  void navigateToTabByPuuid(player)
+}
+
+async function openDetails(gameId: number) {
+  const session = sessionKey.value
+  const player = puuid.value.toLowerCase()
+  if (!active.value || !session || !matches.value.some(match => match.gameId === gameId)) return
+
+  closeDetails()
+  selectedId.value = gameId
+  const controller = new AbortController()
+  summaryRequest = controller
+  loadingSummary.value = true
+  try {
+    const { data } = await api.getGame(gameId, { signal: controller.signal })
+    if (controller.signal.aborted || session !== sessionKey.value || selectedId.value !== gameId) return
+    if (data?.gameId !== gameId || !projectMatch(data, player)) return
+
+    previewPuuid.value = data.participantIdentities.find(identity =>
+      typeof identity?.player?.puuid === 'string' && identity.player.puuid.toLowerCase() === player
+    )?.player?.puuid ?? ''
+    previewSummary.value = { gameId, source: 'lcu', data }
+  } catch {
+    // The shared previewer displays its unavailable state after loading ends.
+  } finally {
+    if (summaryRequest === controller) {
+      summaryRequest = undefined
+      loadingSummary.value = false
+    }
+  }
+}
+
+async function loadTimeline(summary: LcuOrSgpGameSummary) {
+  const session = sessionKey.value
+  if (summary.source !== 'lcu' || summary !== previewSummary.value || !session ||
+    !active.value || timelineRequest || previewTimeline.value) return
+  const { gameId } = summary
+  const controller = new AbortController()
+  timelineRequest = controller
+  loadingTimeline.value = true
+  try {
+    const { data } = await api.getTimeline(gameId, { signal: controller.signal })
+    if (controller.signal.aborted || session !== sessionKey.value || selectedId.value !== gameId) return
+    if (Array.isArray(data?.frames)) previewTimeline.value = { gameId, source: 'lcu', data }
+  } catch {
+    // A failed timeline leaves the rest of the match available.
+  } finally {
+    if (timelineRequest === controller) {
+      loadingTimeline.value = false
+      // Shared tabs request details when loading changes. Suppress that immediate
+      // repeat, then allow the user's refresh button to request another attempt.
+      await nextTick()
+      if (timelineRequest === controller) timelineRequest = undefined
+    }
+  }
 }
 
 function modeName(mode: AramMode) {
   if (mode === 'KIWI') return props.english ? 'ARAM Mayhem' : '海克斯大乱斗'
   return props.english ? 'ARAM' : '极地大乱斗'
 }
-
-function statText(value: number | null) {
-  return value === null ? '—' : value.toLocaleString(locale.value)
-}
-
-function buildEntries(ids: number[], kind: 'items' | 'augments') {
-  return ids.map(id => {
-    // The shared catalog also includes Arena. Follow the pinned history filter's KIWI range.
-    const item = kind === 'items' ? client.gameData.items[id] : undefined
-    const augment = kind === 'augments' && id >= 1001 && id <= 3000 ? client.gameData.augments[id] : undefined
-    const name = item?.id === id ? item.name?.trim() : augment?.id === id ? augment.nameTRA?.trim() : ''
-    const icon = item?.id === id ? item.iconPath : augment?.id === id ? augment.augmentSmallIconPath : undefined
-    return { id, name: name || '#' + id, icon: icon?.startsWith('/lol-game-data/assets/') ? icon : undefined }
-  })
-}
-
-const buildGroups = computed(() => {
-  const game = selected.value
-  if (!game) return []
-  const groups = []
-  if (game.gameMode === 'KIWI') {
-    groups.push({ kind: 'augments', label: props.english ? 'Mayhem augments' : '本局强化',
-      entries: buildEntries(game.augmentIds, 'augments') })
-  }
-  groups.push({ kind: 'items', label: props.english ? 'Final items' : '最终装备',
-    entries: buildEntries(game.itemIds, 'items') })
-  return groups
-})
 
 const status = ref<'idle' | 'loading' | 'ready' | 'unavailable'>('idle')
 const statusText = computed(() => {
@@ -227,7 +249,10 @@ watch(
   },
   { immediate: true }
 )
-onScopeDispose(() => request?.abort())
+onScopeDispose(() => {
+  request?.abort()
+  closeDetails()
+})
 
 function retry() {
   if (status.value === 'unavailable' && active.value && sessionKey.value) void loadMatches(sessionKey.value)
@@ -261,7 +286,7 @@ async function loadMatches(session: string) {
     const selectedIndex = filtered.value.findIndex(row => row.gameId === selectedId.value)
     if (selectedIndex >= 0) offset.value = Math.floor(selectedIndex / pageSize) * pageSize
     else if (offset.value >= filtered.value.length) offset.value = 0
-    if (!selected.value) selectedId.value = null
+    if (selectedIndex < 0 && selectedId.value !== null) closeDetails()
     status.value = 'ready'
   } catch {
     if (isCurrent()) status.value = 'unavailable'
@@ -297,21 +322,11 @@ function projectMatch(game: Game, player: string): RecentMatch | null {
 
   const endOfGameResult = typeof game.endOfGameResult === 'string' ? game.endOfGameResult : undefined
 
-  const { champLevel, totalDamageDealtToChampions, totalDamageTaken, goldEarned, totalMinionsKilled } = participant.stats
-  const count = (value: number) => Number.isSafeInteger(value) && value >= 0 ? value : null
-  const { item0, item1, item2, item3, item4, item5, item6, playerAugment1, playerAugment2,
-    playerAugment3, playerAugment4, playerAugment5, playerAugment6 } = participant.stats
-  const validId = (id: number) => Number.isSafeInteger(id) && id > 0
   return {
     gameId, gameCreation, gameDuration, gameMode,
-    itemIds: [item0, item1, item2, item3, item4, item5, item6].filter(validId),
-    augmentIds: gameMode === 'KIWI' ? [playerAugment1, playerAugment2, playerAugment3,
-      playerAugment4, playerAugment5, playerAugment6].filter(validId) : [],
     championId: participant.championId,
     outcome: computeWinResult(endOfGameResult, participant.stats).result,
-    kills, deaths, assists,
-    champLevel: count(champLevel), totalDamageDealtToChampions: count(totalDamageDealtToChampions),
-    totalDamageTaken: count(totalDamageTaken), goldEarned: count(goldEarned), totalMinionsKilled: count(totalMinionsKilled)
+    kills, deaths, assists
   }
 }
 
@@ -336,11 +351,6 @@ function ageText(startedAt: number) {
   if (minutes < 60) return relativeDate.value.format(-minutes, 'minute')
   if (minutes < 1440) return relativeDate.value.format(-Math.floor(minutes / 60), 'hour')
   return relativeDate.value.format(-Math.floor(minutes / 1440), 'day')
-}
-
-function hideAvatar(event: Event) {
-  const image = event.currentTarget as HTMLImageElement
-  image.hidden = true
 }
 
 function durationText(seconds: number) {
@@ -387,15 +397,24 @@ function durationText(seconds: number) {
 .recent-row:focus-visible { outline: 2px solid var(--hk-win); outline-offset: -2px; }
 
 .recent-avatar {
-  display: block;
+  position: relative;
+  display: grid;
+  place-items: center;
   width: var(--match-avatar-size);
   height: var(--match-avatar-size);
   overflow: hidden;
   border-radius: 12px;
   background: color-mix(in srgb, var(--hk-ink) 10%, transparent);
 }
-.recent-avatar img { display: block; width: 100%; height: 100%; object-fit: cover; }
-.recent-avatar img[hidden] { display: none; }
+.recent-avatar-fallback { color: var(--hk-ink); font-size: 12px; font-weight: 650; }
+.recent-avatar :deep(.lcu-image) {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.recent-avatar :deep(.lcu-image-placeholder) { display: none; }
 
 .recent-champion, .recent-score, .recent-result { min-width: 0; }
 .recent-row strong, .recent-secondary { display: block; white-space: nowrap; }
@@ -462,40 +481,4 @@ function durationText(seconds: number) {
 }
 .recent-paging button:disabled { color: var(--hk-muted); opacity: .65; cursor: default; }
 .recent-paging button:enabled:hover { background: var(--hk-tint); }
-.match-heading { display: flex; align-items: center; gap: 12px; }
-.match-heading strong { margin: 0; font-size: 13px; }
-.match-heading img { width: 44px; height: 44px; border-radius: 13px; }
-.match-details {
-  max-height: calc(100vh - 134px);
-  overflow-y: auto;
-  font-variant-numeric: tabular-nums;
-  color: var(--hk-ink);
-}
-.match-details dl {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  margin-block: 16px;
-}
-.match-details dl > div { padding: 10px 14px; border-radius: 12px; background: var(--hk-hover); }
-.match-details dl > div:first-child { background: var(--hk-tint); }
-.match-details dl > div:first-child dd { color: var(--hk-action); }
-.match-details dl > .match-build { background: transparent; border-top: 1px solid var(--hk-line); border-radius: 0; padding: 10px 0 0; }
-.match-details p, .match-details dt { margin: 0; font-size: 13px; color: var(--hk-muted); }
-.match-details dd { margin: 2px 0 0; font-size: 19px; font-weight: 650; line-height: 1.3; }
-.match-build { grid-column: 1 / -1; }
-.match-build dd { font-size: 13px; font-weight: 540; line-height: 1.4; overflow-wrap: anywhere; }
-.match-build .build-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 7px 14px; margin-top: 8px; }
-.build-entry { display: flex; align-items: center; gap: 8px; }
-.build-icon { width: 29px; height: 29px; border-radius: 8px; flex: none; object-fit: cover; background: var(--hk-hover); }
-.build-icon.lcu-image-placeholder { display: grid; place-items: center; color: var(--hk-muted); }
-.build-icon.lcu-image-placeholder::before { content: '?'; }
-@media (max-height: 720px) {
-  .match-details dl { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-block: 9px; }
-  .match-details dl > div { padding: 6px 9px; }
-  .match-details dd { font-size: 16px; }
-  .match-details .match-build dd { font-size: 13px; }
-  .match-build .build-grid { gap: 4px 12px; margin-top: 4px; }
-  .build-icon { width: 26px; height: 26px; }
-}
 </style>

@@ -107,10 +107,10 @@ const playerCardTags = computed(() => {
     ['<PlayerInfoCardJunglePathing :puuid="puuid" />', '<PlayerInfoCardJunglePathing v-if="!native" :puuid="puuid" />'],
     ['<PlayerCardTagsArea :puuid="puuid" />', `<PlayerCardTagsArea v-if="!native || native.analysis || native.group" :puuid="puuid" :native="native">
       <slot name="met" />
-    </PlayerCardTagsArea>
-    <template v-if="!native || native.analysis">`],
+    </PlayerCardTagsArea>`],
     ['<PlayerInfoCardChampionUsage :puuid="puuid" />', '<PlayerInfoCardChampionUsage :puuid="puuid" :native="native" />'],
-    ['<PlayerInfoCardMatchHistory :puuid="puuid" />', `<PlayerInfoCardMatchHistory :puuid="puuid" :native="native" />
+    ['<PlayerInfoCardMatchHistory :puuid="puuid" />', `<template v-if="!native || native.analysis">
+      <PlayerInfoCardMatchHistory :puuid="puuid" :native="native" />
     </template>
     <slot v-else name="status" />`]
   ])
@@ -150,20 +150,23 @@ const playerCardTags = computed(() => {
     props,
     ['<div v-if="championUsage.length"', '<div v-if="championUsage.length" :class="{ \'native-usage\': native }"'],
     ['const championUsage = computed(() => {', `const championUsage = computed(() => {
-  if (native) return native.analysis?.usage.slice(0, FREQUENT_USED_CHAMPIONS_MAX_COUNT) ?? []`],
+  if (native) return native.usage`],
     ['() => !isStandaloneOngoingGameWindow.value', '() => !native && !isStandaloneOngoingGameWindow.value'],
     ['@click.stop="() => collectByChampion(c.id)"', `@click.stop="native ? native.byChampion(c.id) : collectByChampion(c.id)"
           :role="native ? 'button' : undefined" :tabindex="native ? 0 : undefined"
           :aria-label="native ? resources.champions.name(c.id) : undefined"
           @keydown.enter.prevent="native?.byChampion(c.id)" @keydown.space.prevent="native?.byChampion(c.id)"`],
     ['<ChampionAnalysisContent', `<span v-if="native" class="text-xs">
-          {{ resources.champions.name(c.id) }} · {{ c.wins }} {{ native.english ? 'W' : '胜' }}
-          {{ c.count - c.wins }} {{ native.english ? 'L' : '负' }}
-          · {{ (c.winRate * 100).toFixed(0) }}% · KDA {{ c.avgKda.toFixed(2) }}
+          <b>{{ resources.champions.name(c.id) }}</b>
+          <template v-if="c.recent"> · {{ c.recent.wins }} {{ native.english ? 'W' : '胜' }}
+            {{ c.recent.count - c.recent.wins }} {{ native.english ? 'L' : '负' }}
+            · {{ (c.recent.winRate * 100).toFixed(0) }}% · KDA {{ c.recent.avgKda.toFixed(2) }}
+          </template>
+          <ChampionMasteryContent v-if="c.mastery" :mastery="c.mastery" />
         </span>
         <ChampionAnalysisContent`],
     ['v-if="c.analysis"', 'v-else-if="c.analysis"'],
-    ['c.analysis\n                ?', "native ? (c.wins * 2 >= c.count ? '#2368ca' : '#c94f4f') : c.analysis\n                ?"]
+    ['c.analysis\n                ?', "native ? (c.recent ? (c.recent.wins * 2 >= c.recent.count ? '#2368ca' : '#c94f4f') : undefined) : c.analysis\n                ?"]
   ])
   transforms.set(base + 'PlayerInfoCardMatchHistory.vue', [
     props,

@@ -8,6 +8,12 @@ const script = stripTypeScriptTypes(source.slice(source.indexOf('const props'), 
 
 function mount() {
   const requests = []
+  const games = [], timelines = []
+  const request = list => (id, { signal }) => {
+    const { promise, resolve, reject } = Promise.withResolvers()
+    list.push({ id, signal, reject, reply: data => resolve({ data }) })
+    return promise
+  }
   const client = { auth: { pid: 7 }, isConnected: true, summoner: { me: { puuid: 'SELF' } }, gameflow: { phase: 'Lobby' } }
   const getMatchHistory = (player, start, end, { signal }) => {
     const { promise, resolve, reject } = Promise.withResolvers()
@@ -20,7 +26,12 @@ function mount() {
     ref, shallowRef: ref, computed: get => ({ get value() { return get() } }),
     defineProps: () => ({ english: false }), defineEmits: () => {},
     useLeagueClientStore: () => client, useSgpStore: () => ({ availability: { sgpServerId: 'DEMO' } }),
-    LeagueClientRenderer: {}, useInstance: () => ({ api: { matchHistory: { getMatchHistory } } }),
+    nextTick: () => Promise.resolve(),
+    useAppCommonStore: () => ({ settings: { streamerMode: false } }),
+    PlayerTabsRenderer: {}, LeagueClientRenderer: {}, useInstance: () => ({
+      useNavigateToTab: () => ({ navigateToTabByPuuid() {} }),
+      api: { matchHistory: { getMatchHistory, getGame: request(games), getTimeline: request(timelines) } }
+    }),
     computeWinResult: () => ({ result: 'win' }),
     onActivated() {}, onDeactivated() {}, onScopeDispose() {},
     watch(sources, callback) {
@@ -33,8 +44,8 @@ function mount() {
       notify()
     }
   }
-  const setup = new Function(...Object.keys(bindings), script + '\nreturn { status, statusText, matches, selectedId, selected, retry, filter, changeMode, modeOptions, buildGroups, turnPage }')
-  return { ...setup(...Object.values(bindings)), notify, client, requests }
+  const setup = new Function(...Object.keys(bindings), script + '\nreturn { status, statusText, matches, selectedId, openDetails, previewSummary, previewPuuid, loadTimeline, previewTimeline, loadingSummary, updateDetailsVisibility, retry, filter, changeMode, modeOptions, turnPage }')
+  return { ...setup(...Object.values(bindings)), notify, client, requests, games, timelines }
 }
 
 function game(id, puuid = 'SELF') {
@@ -49,6 +60,15 @@ function game(id, puuid = 'SELF') {
 }
 
 const flush = () => new Promise(setImmediate)
+
+test('both home portrait lists use the shared game image fallback and have a text fallback', () => {
+  const overview = readFileSync(new URL('../LeagueOverview.vue', import.meta.url), 'utf8')
+  for (const component of [source, overview]) {
+    assert.match(component, /<LcuImage :src="championIconUri\(/)
+    assert.doesNotMatch(component, /LeagueClientRenderer\.url\(championIconUri/)
+    assert.match(component, /\.name\?\.slice\(0, 2\) \|\| \w+\.championId/)
+  }
+})
 
 test('mode counts and the four visible rows use the same verified page, filtering before limiting', async () => {
   const view = mount()
@@ -104,78 +124,71 @@ test('the 20-game window never fetches older games and clamps a last page after 
   assert.deepEqual(view.matches.value.map(row => row.gameId), [3])
 })
 
-test('equipped items and Mayhem augments use only self slots, current catalog names and safe ID fallbacks', async () => {
+test('home opens the full card for the selected match only, keeping the complete roster and build', async () => {
   const view = mount()
-  const own = game(1)
-  Object.assign(own.participants[0].stats, {
-    playerAugment1: 1133, playerAugment2: 0, playerAugment3: 42, playerAugment4: -1,
-    playerAugment5: 2.5, playerAugment6: 2200, item0: 1001, item1: 1001, item2: '3001',
-    item3: 0, item4: null, item5: Number.MAX_SAFE_INTEGER + 1, item6: 3340
-  })
-  own.participants.unshift({ participantId: 2, stats: { playerAugment1: 2000, item0: 8001 } })
-  view.client.gameData = { augments: {}, items: {} }
-  view.requests[0].reply([own, { ...own, gameId: 2, gameCreation: 2000, gameMode: 'ARAM' }, game(3)])
-  await flush()
-  const [empty, normal, mayhem] = view.matches.value
-  assert.deepEqual(empty.augmentIds, [])
-  assert.deepEqual(empty.itemIds, [])
-  assert.deepEqual(normal.augmentIds, [])
-  assert.deepEqual(mayhem.augmentIds, [1133, 42, 2200])
-  assert.deepEqual(mayhem.itemIds, [1001, 1001, 3340])
-  view.selectedId.value = mayhem.gameId
-  const labels = group => group.entries.map(entry => entry.name)
-  assert.deepEqual(labels(view.buildGroups.value[0]), ['#1133', '#42', '#2200'])
-  const aug = '/lol-game-data/assets/ASSETS/Maps/Particles/Kiwi/MagicMissile_small.png'
-  const boot = '/lol-game-data/assets/ASSETS/Items/Icons2D/1001.png'
-  view.client.gameData.augments = {
-    1133: { id: 1133, nameTRA: '魔法飞弹', augmentSmallIconPath: aug },
-    42: { id: 42, nameTRA: 'Arena only', augmentSmallIconPath: aug },
-    2200: { id: 1133, nameTRA: 'Wrong ID', augmentSmallIconPath: aug }
-  }
-  view.client.gameData.items = { 1001: { id: 1001, name: '鞋子', iconPath: boot } }
-  const [augments, items] = view.buildGroups.value
-  assert.deepEqual(labels(augments), ['魔法飞弹', '#42', '#2200'])
-  assert.deepEqual(labels(items), ['鞋子', '鞋子', '#3340'])
-  assert.deepEqual(augments.entries.map(e => e.icon), [aug, undefined, undefined])
-  assert.deepEqual(items.entries.map(e => e.icon), [boot, boot, undefined])
-  view.client.gameData.items[1001].iconPath = 'https://example.invalid/untrusted'
-  assert.equal(view.buildGroups.value[1].entries[0].icon, undefined)
-  view.selectedId.value = normal.gameId
-  assert.deepEqual(view.buildGroups.value.map(g => g.kind), ['items'])
-  view.selectedId.value = empty.gameId
-  assert.ok(view.buildGroups.value.every(group => group.entries.length === 0))
-  assert.match(source, /v-else.*客户端未提供/)
-  assert.equal(view.requests.length, 1)
-})
-
-test('each row selects its own details with no extra calls and refresh tracks game ID, never row position', async () => {
-  const view = mount()
-  const first = view.requests[0]
-  assert.deepEqual([first.player, first.start, first.end], ['self', 0, 19])
-  first.reply([game(1), game(3), game(2), game(2), game(4), game(5)])
+  view.requests[0].reply([game(1), game(3), game(2), game(4), game(5)])
   await flush()
   assert.deepEqual(view.matches.value.map(row => row.gameId), [5, 4, 3, 2])
-  view.selectedId.value = 5
-  assert.equal(view.selected.value.totalDamageDealtToChampions, 50)
-  view.selectedId.value = 3
-  const match = view.selected.value
-  assert.deepEqual([match.kills, match.totalDamageDealtToChampions, match.totalDamageTaken,
-    match.totalMinionsKilled, match.goldEarned], [3, 30, null, 0, null])
+  await view.openDetails(1) // not visible
+  assert.equal(view.games.length, 0)
+  const a = view.openDetails(5)
+  const b = view.openDetails(3)
+  assert.deepEqual(view.games.map(r => r.id), [5, 3])
+  assert.equal(view.games[0].signal.aborted, true)
+  const full = game(3, 'SeLf')
+  Object.assign(full.participants[0].stats, { item0: 3031, playerAugment1: 3078 })
+  full.participants.push({ participantId: 2, championId: 103 })
+  full.participantIdentities.push({ participantId: 2, player: { puuid: 'PEER' } })
+  view.games[1].reply(full)
+  await b
+  view.games[0].reply(game(5))
+  await a
+  assert.equal(view.previewPuuid.value, 'SeLf')
+  assert.deepEqual(view.previewSummary.value, { source: 'lcu', gameId: 3, data: full })
+  assert.equal(view.timelines.length, 0)
+  const loading = view.loadTimeline(view.previewSummary.value)
+  await view.loadTimeline(view.previewSummary.value)
+  assert.deepEqual(view.timelines.map(r => r.id), [3])
+  view.timelines[0].reject(new Error('offline'))
+  await loading
+  assert.equal(view.previewTimeline.value, null)
+  const retry = view.loadTimeline(view.previewSummary.value)
+  view.timelines[1].reply({ frames: [] })
+  await retry
+  assert.equal(view.previewTimeline.value.gameId, 3)
   assert.equal(view.requests.length, 1)
   view.client.gameflow.phase = 'EndOfGame'
   view.notify()
-  assert.equal(view.selected.value.gameId, 3)
   view.requests[1].reply([game(6), game(3)])
   await flush()
-  assert.equal(view.selected.value.gameId, 3)
-  view.client.gameflow.phase = 'Lobby'
-  view.notify()
-  view.client.gameflow.phase = 'EndOfGame'
-  view.notify()
-  view.requests[2].reply([game(8)])
+  assert.equal(view.previewSummary.value.gameId, 3)
+  view.updateDetailsVisibility(false)
+  assert.equal(view.previewSummary.value, null)
+  assert.equal(view.previewTimeline.value, null)
+  assert.match(source, /@click="openDetails\(match.gameId\)"/)
+  assert.match(source, /<MatchPreviewer /)
+})
+
+test('unrelated, stale and failed detail responses cannot show a different match or player', async () => {
+  const view = mount()
+  view.requests[0].reply([game(2)])
   await flush()
+  for (const data of [game(3), game(2, 'PEER'), null]) {
+    const pending = view.openDetails(2)
+    if (data) view.games.at(-1).reply(data)
+    else view.games.at(-1).reject(new Error('unavailable'))
+    await pending
+    assert.equal(view.loadingSummary.value, false)
+    assert.equal(view.previewSummary.value, null)
+  }
+  const pending = view.openDetails(2)
+  view.client.summoner.me.puuid = 'NEW'
+  view.notify()
+  assert.equal(view.games.at(-1).signal.aborted, true)
+  view.games.at(-1).reply(game(2))
+  await pending
+  assert.equal(view.previewSummary.value, null)
   assert.equal(view.selectedId.value, null)
-  assert.match(source, /@click="selectedId = match.gameId"/)
 })
 
 test('failed reads can retry in place, distinguish empty pages, and preserve same-session data on error', async () => {
@@ -194,7 +207,7 @@ test('failed reads can retry in place, distinguish empty pages, and preserve sam
   view.requests[2].reply([game(2, 'someone-else')])
   await flush()
   assert.equal(view.status.value, 'unavailable')
-  assert.equal(view.selected.value.gameId, 1)
+  assert.equal(view.selectedId.value, 1)
   view.retry()
   view.requests[3].reply([{ ...game(1), gameMode: 'CLASSIC' }])
   await flush()

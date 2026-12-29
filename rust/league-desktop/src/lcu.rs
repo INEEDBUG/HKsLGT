@@ -66,6 +66,8 @@ pub(crate) mod player_tab_read;
 
 #[path = "live_details.rs"]
 pub(crate) mod live_details;
+#[path = "live_mastery.rs"]
+pub(crate) mod live_mastery;
 #[path = "live_performance.rs"]
 pub(crate) mod live_performance;
 #[path = "live_player.rs"]
