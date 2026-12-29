@@ -1,3 +1,4 @@
+use crate::client_runtime::ClientRuntime;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use maxgamestudio_league_core::update::{
     compare_league_versions, league_feed_identity, league_update_from_feed, LeagueFeedIdentity,
@@ -14,6 +15,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
     fmt,
+    future::Future,
     io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
     time::Duration,
@@ -43,6 +45,7 @@ pub(super) enum CheckError {
     Checksum,
     Storage,
     DestinationExists,
+    InstallerMissing,
     NotInstalled,
     InstallerStart,
     Busy,
@@ -63,6 +66,7 @@ impl fmt::Display for CheckError {
             Self::Checksum => f.write_str("League 安装包校验和不匹配。"),
             Self::Storage => f.write_str("无法保存 League 安装包到下载目录。"),
             Self::DestinationExists => f.write_str("下载目录已有同名文件，请移开原文件后重试。"),
+            Self::InstallerMissing => f.write_str("更新安装包未准备好，请重新下载。"),
             Self::NotInstalled => {
                 f.write_str("无法确认当前工具箱的安装目录，请选择「仅下载」后手动安装。")
             }
@@ -95,6 +99,13 @@ struct DownloadOffer {
     public_key: PublicKey,
     signature: Signature,
     sha256: [u8; 32],
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum InstallOutcome {
+    Started,
+    Deferred,
+    Interrupted,
 }
 
 impl LeagueUpdater {
@@ -135,10 +146,7 @@ impl LeagueUpdater {
         // Keep this offer locked for the download. A refresh or another click cannot select a
         // different package until the current action finishes.
         let verified = self.verified.try_lock().map_err(|_| CheckError::Busy)?;
-        let offer = verified
-            .as_ref()
-            .filter(|offer| offer.update.version == version)
-            .ok_or(CheckError::NoVerifiedUpdate)?;
+        let offer = matching_offer(&verified, version)?;
         let destination = directory.join(&offer.filename);
         match destination.symlink_metadata() {
             Ok(_) => return Err(CheckError::DestinationExists),
@@ -155,32 +163,111 @@ impl LeagueUpdater {
         directory: &Path,
         cleanup: bool,
     ) -> Result<(), CheckError> {
-        let mut verified = self.verified.try_lock().map_err(|_| CheckError::Busy)?;
-        let offer = verified
-            .as_ref()
-            .filter(|offer| offer.update.version == version)
-            .ok_or(CheckError::NoVerifiedUpdate)?;
-        let scope = install_scope()?;
-        let destination = directory.join(&offer.filename);
-        // A prior download (e.g. after a cancelled Windows prompt) may be reused only
-        // after verifying its actual bytes again. Never overwrite an existing file.
-        match destination.symlink_metadata() {
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                download_offer(offer, &destination).await?;
-            }
-            Err(_) => return Err(CheckError::Storage),
-        }
-        let file = lock_installer(&destination, offer)?;
-        tauri::async_runtime::spawn_blocking(move || {
-            let _keep_locked = file;
-            start_update(&destination, scope, cleanup)
-        })
-        .await
-        .map_err(|_| CheckError::InstallerStart)??;
-        *verified = None;
-        Ok(())
+        self.install_verified(version, directory, cleanup, None)
+            .await
+            .map(|_| ())
     }
+
+    pub(super) async fn prepare(&self, version: &str, directory: &Path) -> Result<(), CheckError> {
+        let verified = self.verified.try_lock().map_err(|_| CheckError::Busy)?;
+        let offer = matching_offer(&verified, version)?;
+        pin_update_installer(offer, directory, true)
+            .await
+            .map(|_| ())
+    }
+
+    pub(super) async fn install_automatic(
+        &self,
+        version: &str,
+        directory: &Path,
+        cleanup: bool,
+        client: &ClientRuntime,
+    ) -> Result<InstallOutcome, CheckError> {
+        self.install_verified(version, directory, cleanup, Some(client))
+            .await
+    }
+
+    async fn install_verified(
+        &self,
+        version: &str,
+        directory: &Path,
+        cleanup: bool,
+        client: Option<&ClientRuntime>,
+    ) -> Result<InstallOutcome, CheckError> {
+        let mut verified = self.verified.try_lock().map_err(|_| CheckError::Busy)?;
+        let offer = matching_offer(&verified, version)?;
+        let scope = install_scope()?;
+        let (destination, file) = pin_update_installer(offer, directory, client.is_none()).await?;
+        let outcome = handoff_when_idle(
+            || async move {
+                match client {
+                    Some(client) => client.automatic_update_idle().await,
+                    None => true,
+                }
+            },
+            async move {
+                tauri::async_runtime::spawn_blocking(move || {
+                    let _keep_locked = file;
+                    start_update(&destination, scope, cleanup)
+                })
+                .await
+                .map_err(|_| CheckError::InstallerStart)?
+            },
+        )
+        .await?;
+        if outcome == InstallOutcome::Started {
+            *verified = None;
+        }
+        Ok(outcome)
+    }
+}
+
+async fn handoff_when_idle<Idle: Future<Output = bool>>(
+    mut is_idle: impl FnMut() -> Idle,
+    start: impl Future<Output = Result<(), CheckError>>,
+) -> Result<InstallOutcome, CheckError> {
+    if !is_idle().await {
+        return Ok(InstallOutcome::Deferred);
+    }
+    start.await?;
+    // A Windows confirmation can stay open while a new queue starts. An
+    // acknowledged installer is already waiting for exit, so do not retry it.
+    Ok(if is_idle().await {
+        InstallOutcome::Started
+    } else {
+        InstallOutcome::Interrupted
+    })
+}
+
+fn matching_offer<'a>(
+    verified: &'a Option<DownloadOffer>,
+    version: &str,
+) -> Result<&'a DownloadOffer, CheckError> {
+    verified
+        .as_ref()
+        .filter(|offer| offer.update.version == version)
+        .ok_or(CheckError::NoVerifiedUpdate)
+}
+
+async fn pin_update_installer(
+    offer: &DownloadOffer,
+    directory: &Path,
+    download_if_missing: bool,
+) -> Result<(PathBuf, std::fs::File), CheckError> {
+    let destination = directory.join(&offer.filename);
+    // A prior download can be reused only after verifying its actual bytes again.
+    match destination.symlink_metadata() {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if !download_if_missing {
+                return Err(CheckError::InstallerMissing);
+            }
+            download_offer(offer, &destination).await?;
+        }
+        Err(_) => return Err(CheckError::Storage),
+    }
+    let file = lock_installer(&destination, offer)?;
+    Ok((destination, file))
 }
 
 async fn download_offer(offer: &DownloadOffer, destination: &Path) -> Result<(), CheckError> {

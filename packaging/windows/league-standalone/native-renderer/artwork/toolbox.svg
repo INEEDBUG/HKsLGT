@@ -1,15 +1,51 @@
 <!-- Adapted from Lucide 0.460.0 swords.svg; see LUCIDE-LICENSE.txt. -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <rect x="1" y="1" width="30" height="30" rx="6" fill="#131c2a"/>
-  <g transform="translate(4 4)" fill="none" stroke="#f1b252"
-    stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-    <polyline points="14.5 17.5 3 6 3 3 6 3 17.5 14.5" />
-    <line x1="13" x2="19" y1="19" y2="13" />
-    <line x1="16" x2="20" y1="16" y2="20" />
-    <line x1="19" x2="21" y1="21" y2="19" />
-    <polyline points="14.5 6.5 18 3 21 3 21 6 17.5 9.5" />
-    <line x1="5" x2="9" y1="14" y2="18" />
-    <line x1="7" x2="4" y1="17" y2="20" />
-    <line x1="3" x2="5" y1="19" y2="21" />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 112 112" xmlns:xlink="http://www.w3.org/1999/xlink">
+  <defs>
+    <linearGradient id="glass" x1="0" y1="0" x2=".85" y2="1">
+      <stop stop-color="#96bbef" stop-opacity=".75"/>
+      <stop offset=".38" stop-color="#345287" stop-opacity=".88"/>
+      <stop offset=".68" stop-color="#1c3766" stop-opacity=".91"/>
+      <stop offset="1" stop-color="#607bca" stop-opacity=".81"/>
+    </linearGradient>
+    <radialGradient id="light" cx=".13" cy="1" r=".72">
+      <stop stop-color="#54cbff" stop-opacity=".68"/>
+      <stop offset="1" stop-color="#4176d8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1=".2" y1="0" x2=".72" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset=".36" stop-color="#c5e3ff" stop-opacity=".42"/>
+      <stop offset=".63" stop-color="#b3dcff" stop-opacity=".16"/>
+      <stop offset="1" stop-color="#dcf4ff" stop-opacity=".9"/>
+    </linearGradient>
+    <radialGradient id="gleam" cx=".23" cy=".16" r=".72">
+      <stop stop-color="#eef8ff" stop-opacity=".65"/>
+      <stop offset="1" stop-color="#eef8ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="0" y1=".1" x2=".48" y2="1">
+      <stop stop-color="#fff9df"/>
+      <stop offset=".44" stop-color="#ffdf93"/>
+      <stop offset=".75" stop-color="#ffbf57"/>
+      <stop offset="1" stop-color="#ffe7a8"/>
+    </linearGradient>
+    <!-- 33 / 108 matches the overview's 11 px corners on a 36 px tile. -->
+    <rect id="tile" x="2" y="2" width="108" height="108" rx="33"/>
+    <g id="swords" fill="none" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="14.5 17.5 3 6 3 3 6 3 17.5 14.5" />
+      <line x1="13" x2="19" y1="19" y2="13" />
+      <line x1="16" x2="20" y1="16" y2="20" />
+      <line x1="19" x2="21" y1="21" y2="19" />
+      <polyline points="14.5 6.5 18 3 21 3 21 6 17.5 9.5" />
+      <line x1="5" x2="9" y1="14" y2="18" />
+      <line x1="7" x2="4" y1="17" y2="20" />
+      <line x1="3" x2="5" y1="19" y2="21" />
+    </g>
+  </defs>
+  <use xlink:href="#tile" fill="url(#glass)"/>
+  <use xlink:href="#tile" fill="url(#light)"/>
+  <rect x="3.5" y="3.5" width="105" height="105" rx="31.5" fill="none" stroke="url(#rim)" stroke-width="3"/>
+  <path d="M9 44V35A26 26 0 0 1 35 9H76" fill="none" stroke="url(#gleam)" stroke-width="1.5" stroke-linecap="round"/>
+  <g transform="translate(14 14) scale(3.5)">
+    <use xlink:href="#swords" y=".52" stroke="#071934" stroke-opacity=".54"/>
+    <use xlink:href="#swords" stroke="url(#gold)"/>
   </g>
 </svg>

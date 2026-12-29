@@ -30,6 +30,39 @@ test('main window loads grouped surfaces and a persistent keyboard focus mark, p
   assert.match(main, /-webkit-app-region: initial !important/)
 })
 
+test('sidebar and About use the same glass mark and match the overview tile corner ratio', () => {
+  const stage = readFileSync(new URL('../stage.ps1', import.meta.url), 'utf8')
+  const css = readFileSync(new URL('./desktop-ui.css', import.meta.url), 'utf8')
+  const svg = readFileSync(new URL('./artwork/toolbox.svg', import.meta.url), 'utf8')
+  const view = readFileSync(new URL('../LeagueOverview.vue', import.meta.url), 'utf8')
+  const tile = view.match(/\.tile \{[^}]*width: (\d+)px;[^}]*border-radius: (\d+)px;/)
+  const plate = svg.match(/<rect[^>]*width="(\d+)"[^>]*rx="(\d+)"/)
+  assert.equal(Number(plate[2]) / Number(plate[1]), Number(tile[2]) / Number(tile[1]))
+  assert.match(stage, /import toolboxLogo from '@renderer-shared\/assets\/logo\/hkslgt-toolbox\.svg'/)
+  assert.match(stage, /<img :src="toolboxLogo" class="league-sidebar-mark"/)
+  assert.match(stage, /\$oldStartupMark '<img :src="toolboxLogo"/)
+  assert.match(stage, /alt="HKsLGT"/)
+  assert.equal(stage.match(/<LeagueAkariSpan bold text="HKsLGT"/g)?.length, 2)
+  assert.doesNotMatch(css.match(/\.app-sidebar__logo-icon \{[^}]+/)[0], /background: #|border-radius:/)
+})
+
+test('Windows artwork contains a distinct PNG at every supported icon size', () => {
+  const ico = readFileSync(new URL('./artwork/toolbox.ico', import.meta.url))
+  const sizes = [16, 24, 32, 48, 64, 256]
+  assert.equal(ico.readUInt32LE(0), 0x00010000)
+  assert.equal(ico.readUInt16LE(4), sizes.length)
+  for (const [index, size] of sizes.entries()) {
+    const entry = 6 + index * 16
+    const offset = ico.readUInt32LE(entry + 12)
+    assert.equal(ico[entry] || 256, size)
+    assert.equal(ico[entry + 1] || 256, size)
+    assert.equal(ico.readUInt32BE(offset), 0x89504e47)
+    assert.equal(ico.readUInt32BE(offset + 16), size)
+    assert.equal(ico.readUInt32BE(offset + 20), size)
+    assert.ok(offset + ico.readUInt32LE(entry + 8) <= ico.length)
+  }
+})
+
 test('the main window keeps glass and wallpaper independent of the cached overview', () => {
   const css = render('App.vue', '<style scoped>')
   const stage = readFileSync(new URL('../stage.ps1', import.meta.url), 'utf8')

@@ -1,6 +1,7 @@
 use super::*;
 use serde_json::json;
 use std::{
+    cell::Cell,
     io::{ErrorKind, Read, Write},
     net::{Ipv4Addr, TcpListener},
     thread,
@@ -48,6 +49,53 @@ fn runtime() -> tokio::runtime::Runtime {
         .enable_all()
         .build()
         .unwrap()
+}
+
+#[test]
+fn update_handoff_distinguishes_busy_before_and_after_installer_acknowledgement() {
+    for (idle_reads, outcome, response, starts, exits) in [
+        (
+            &[false][..],
+            InstallOutcome::Deferred,
+            json!({ "deferred": true }),
+            0,
+            0,
+        ),
+        (
+            &[true, false],
+            InstallOutcome::Interrupted,
+            json!({ "interrupted": true }),
+            1,
+            0,
+        ),
+        (&[true, true], InstallOutcome::Started, json!(null), 1, 1),
+    ] {
+        let mut idle_reads = idle_reads.iter().copied().enumerate();
+        let installer_starts = Cell::new(0);
+        let actual = runtime()
+            .block_on(handoff_when_idle(
+                || {
+                    let (read, idle) = idle_reads.next().unwrap();
+                    assert_eq!(installer_starts.get(), read);
+                    std::future::ready(idle)
+                },
+                async {
+                    installer_starts.set(installer_starts.get() + 1);
+                    Ok(())
+                },
+            ))
+            .unwrap();
+        assert_eq!(actual, outcome);
+        assert_eq!(idle_reads.next(), None);
+        assert_eq!(installer_starts.get(), starts);
+
+        let app_exits = Cell::new(0);
+        let actual_response = super::super::finish_update(actual, || {
+            app_exits.set(app_exits.get() + 1);
+        });
+        assert_eq!(actual_response, response);
+        assert_eq!(app_exits.get(), exits);
+    }
 }
 
 #[test]
@@ -120,11 +168,20 @@ fn automatic_update_pins_only_the_matching_verified_download_until_handoff() {
 #[test]
 fn opener_requires_the_currently_verified_version() {
     let updater = LeagueUpdater::default();
+    let client = ClientRuntime::new(false, Default::default()).unwrap();
     let scratch = tempfile::tempdir().unwrap();
     let download = |version| runtime().block_on(updater.download(version, scratch.path()));
     assert_eq!(download(BETA_OFFER), Err(CheckError::NoVerifiedUpdate));
     assert_eq!(
+        runtime().block_on(updater.prepare(BETA_OFFER, scratch.path())),
+        Err(CheckError::NoVerifiedUpdate)
+    );
+    assert_eq!(
         runtime().block_on(updater.install(BETA_OFFER, scratch.path(), true)),
+        Err(CheckError::NoVerifiedUpdate)
+    );
+    assert_eq!(
+        runtime().block_on(updater.install_automatic(BETA_OFFER, scratch.path(), true, &client)),
         Err(CheckError::NoVerifiedUpdate)
     );
     *updater.verified.try_lock().unwrap() = parse_manifest(
@@ -152,6 +209,63 @@ fn opener_requires_the_currently_verified_version() {
         Err(CheckError::Manifest(UpdateError::Version))
     ));
     assert_eq!(download(BETA_OFFER), Err(CheckError::NoVerifiedUpdate));
+}
+
+#[test]
+fn automatic_update_prepares_only_a_matching_verified_file_and_refuses_a_missing_package() {
+    let updater = LeagueUpdater::default();
+    let scratch = tempfile::tempdir().unwrap();
+    let offer = parse_manifest(
+        &fixture_manifest(),
+        BETA_CURRENT,
+        LeagueFeedIdentity::BETA,
+        FIXTURE_KEY,
+    )
+    .unwrap()
+    .unwrap();
+    let destination = scratch.path().join(&offer.filename);
+    let runtime = runtime();
+
+    assert_eq!(
+        runtime
+            .block_on(pin_update_installer(&offer, scratch.path(), false))
+            .unwrap_err(),
+        CheckError::InstallerMissing
+    );
+    assert!(!destination.exists());
+    *updater.verified.try_lock().unwrap() = Some(offer);
+
+    std::fs::write(&destination, INSTALLER).unwrap();
+    assert_eq!(
+        runtime.block_on(updater.prepare(BETA_CURRENT, scratch.path())),
+        Err(CheckError::NoVerifiedUpdate)
+    );
+    assert_eq!(
+        runtime.block_on(updater.prepare(BETA_OFFER, scratch.path())),
+        Ok(())
+    );
+    assert_eq!(std::fs::read(&destination).unwrap(), INSTALLER);
+
+    std::fs::write(&destination, b"unverified replacement").unwrap();
+    assert_eq!(
+        runtime.block_on(updater.prepare(BETA_OFFER, scratch.path())),
+        Err(CheckError::Checksum)
+    );
+    let verified = updater.verified.try_lock().unwrap();
+    assert_eq!(
+        runtime
+            .block_on(pin_update_installer(
+                matching_offer(&verified, BETA_OFFER).unwrap(),
+                scratch.path(),
+                false,
+            ))
+            .unwrap_err(),
+        CheckError::Checksum
+    );
+    assert_eq!(
+        std::fs::read(&destination).unwrap(),
+        b"unverified replacement"
+    );
 }
 
 fn serve_fixture<T>(response: Vec<u8>, receive: impl FnOnce(&str) -> T) -> T {

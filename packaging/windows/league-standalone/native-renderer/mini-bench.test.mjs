@@ -28,6 +28,18 @@ test('Mini bench displays full artwork and retains its selection controls', () =
   assert.match(native, /@contextmenu\.prevent="handleBenchSwapOrPick\(c\.championId, false\)"/)
 })
 
+test('Mini reference is in the heading, separate from clickable cards and the exit controls', () => {
+  const source = '<template>\n' +
+    '  <NCard size="small" v-if="combinedChampions && gameMode">\n' +
+    '    <div class="flex items-center justify-center">\n      <div class="flex flex-col items-center gap-1">\n' +
+    '    <div class="grid grid-cols-5 gap-1">\n' +
+    '  </NCard>\n' +
+    '</template>\n'
+  const native = patchMini(source, 'components/BenchChampionsMini.vue')
+  assert.match(native, /<\/h2>\s+<MiniChampionReference\b[^>]*:can-choose="canChooseCard"[^>]*\/>\s+<div class="mini-current">/)
+  assert.ok(native.indexOf('<MiniChampionReference') < native.indexOf('class="bench grid'))
+})
+
 test('Mini uses the same square size for occupied and empty bench slots and contains both icon sources', () => {
   const app = patchMini('<style></style>', 'App.vue')
   const slots = app.match(/\.mini-bench-card \.bench :is\(\[role="button"\], \.mini-empty-slot\)\s*\{([^}]+)\}/)?.[1]

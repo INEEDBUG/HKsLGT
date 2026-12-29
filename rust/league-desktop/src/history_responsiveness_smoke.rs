@@ -156,7 +156,7 @@ fn game(id: u64, full: bool) -> Value {
             "totalDamageTaken":19500,"totalMinionsKilled":41,"neutralMinionsKilled":0,"magicDamageDealtToChampions":1500,
             "physicalDamageDealtToChampions":32567,"trueDamageDealtToChampions":500,"totalDamageDealt":66000,
             "physicalDamageTaken":1000,"magicalDamageTaken":12000,"trueDamageTaken":500,"totalHeal":0,
-            "totalUnitsHealed":0,"visionScore":0,"perkPrimaryStyle":8000,
+            "totalUnitsHealed":0,"visionScore":0,"playerSubteamId":0,"subteamPlacement":0,"perkPrimaryStyle":8000,
             "perkSubStyle":if id == BITMAP_PROBE_GAME && slot == 1 {8200} else {8100}});
         let fields = stats.as_object_mut().unwrap();
         for (index, (item, _)) in ITEMS.into_iter().enumerate() {
@@ -845,22 +845,23 @@ const HISTORY_LAYOUT: &str = r#"(() => {
     ];
 })()"#;
 
+const WIDE_HISTORY_VIEWPORT: f64 = 1440.0;
+
 async fn show_recent_teammates(main: &WebviewWindow) {
     let (initial_viewport, initial_content, initially_wide): (f64, f64, bool) =
         page_result(main, HISTORY_LAYOUT).await;
     if !initially_wide {
-        // Stock PlayerTab mounts recent teammates only in the wide layout. Change the
-        // native WebView zoom so a small runner desktop gets that layout too.
-        let zoom = (initial_viewport / 1360.0).clamp(0.25, 1.0);
+        // The wide layout needs 1064 CSS pixels after the expanded sidebar and
+        // glass margins have been subtracted from the WebView viewport.
+        let zoom = (initial_viewport / WIDE_HISTORY_VIEWPORT).clamp(0.25, 1.0);
         main.set_zoom(zoom)
             .expect("widen the real history viewport on a small desktop");
     }
     check_renderer(
         main,
         r#"document.querySelector('.app-frame__right-content').clientWidth >= 1064 &&
-            [...document.querySelectorAll('.w-266 .w-75 .flex.items-center')].some(
-                row => row.innerText.includes('Fixture player 2'))"#,
-        "stock wide history layout with the fixture's recent teammate row",
+            !!document.querySelector('.w-266 .w-75')"#,
+        &format!("stock wide history layout (before zoom: viewport {initial_viewport}, content {initial_content})"),
         || {},
     )
     .await;
@@ -868,6 +869,14 @@ async fn show_recent_teammates(main: &WebviewWindow) {
     println!(
         "HKSLGT_HISTORY_RECENT_LAYOUT: viewport {initial_viewport} -> {viewport}, content {initial_content} -> {content}, wide {initially_wide} -> {wide}"
     );
+    check_renderer(
+        main,
+        r#"[...document.querySelectorAll('.w-266 .w-75 .flex.items-center')].some(
+            row => row.innerText.includes('Fixture player 2'))"#,
+        "the fixture's recent teammate row in the wide history layout",
+        || {},
+    )
+    .await;
 }
 
 async fn check_history_art(main: &WebviewWindow, history: &HistoryFixture) {
@@ -1243,7 +1252,8 @@ async fn check_persistent_artwork(app: &AppHandle) {
     .await;
     // Set the normal wide layout before navigation, so the actual cards never
     // need to remount in the change between local artwork and public fallback.
-    main.set_zoom(0.72)
+    let viewport: f64 = page_result(&main, "window.innerWidth").await;
+    main.set_zoom((viewport / WIDE_HISTORY_VIEWPORT).clamp(0.25, 1.0))
         .expect("widen this isolated history viewport");
     check_renderer(
         &main,
@@ -1789,6 +1799,39 @@ pub(super) async fn check(app: &AppHandle) {
     assert!(pings >= 3 && pages >= 3 && failed > 0 && details >= PAGE_SIZE as usize && ranked > 0 && profiles > 0 && !timeout,
         "missing live request/heartbeat coverage: pings={pings}, pages={pages}, ranked={ranked}, profiles={profiles}, gateTimedOut={timeout}");
     println!("HKSLGT_HISTORY_RESPONSIVE: nativePings={pings} worstNative={worst:?} profileReads={profiles} rankReads={ranked} historyReads={pages} detailReads={details} timelineReads={timelines} championImages={images} peakGameReads={peak}; stock sidebar handled input during loading, room opened, HTTP 503 was visible and retry rendered a new game among 20 matches");
+    if std::env::var_os("HKSLGT_NOTICE_TEST_DIR").is_some() {
+        // The opt-in fixture has one current notice in each signed file and an isolated profile.
+        assert!(page_bool(
+            &main,
+            "(() => { const bell = document.querySelector('.notice-bell'); if (!bell?.querySelector('.dot')) return false; bell.click(); return true })()",
+            "open the unread notice",
+        ).await);
+        check_renderer(
+            &main,
+            "document.querySelector('.notice-list article button') != null",
+            "signed announcement",
+            || {},
+        )
+        .await;
+        assert!(page_bool(
+            &main,
+            "(() => { document.querySelector('.notice-list article button').click(); return true })()",
+            "read the announcement",
+        ).await);
+        check_renderer(
+            &main,
+            r#"(() => {
+              const body = document.querySelector('.notice-list article p')
+              const channel = document.querySelector('.notice-heading .channel')?.textContent.trim() === 'Beta' ? 'beta' : 'stable'
+              return body?.textContent.includes(channel) && body.textContent.includes('<b>') &&
+                !body.querySelector('b') && !document.querySelector('.notice-bell .dot')
+            })()"#,
+            "matching channel, plain text and cleared badge",
+            || {},
+        )
+        .await;
+        println!("HKSLGT_NOTICE_OK: signed fixture rendered and marked read");
+    }
     server.scene.lock().unwrap().phase = "None";
     runtime.sample_fixture(app, &client).await;
     reconcile_companions(app);

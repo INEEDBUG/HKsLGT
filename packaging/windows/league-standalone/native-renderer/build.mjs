@@ -6,13 +6,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { resgDisplayProgram } from '../../league-resg/resg-display.ts'
 import { artworkModule, logoComponents, useMitIconImports } from './artwork.mjs'
 import { registerChampionPicker } from './champion-picker.mjs'
-import { MINI_ACTIVITY_MODULE, patchNativeMini } from './mini-renderer.mjs'
+import { MINI_ACTIVITY_MODULE, MINI_CHAMPION_REFERENCE_MODULE, patchNativeMini } from './mini-renderer.mjs'
 
 const IPC_MODULE = 'virtual:mgs-league-native-ipc'
 const IPC_SOURCE = fileURLToPath(new URL('./tauri-ipc.ts', import.meta.url))
 const GAME_SHORTCUT_MODULE = 'virtual:mgs-league-game-shortcut'
 const GAME_SHORTCUT_COMPONENT = new URL('./NativeGameShortcut.vue', import.meta.url)
 const UPDATE_BUTTON_COMPONENT = new URL('./NativeLeagueUpdateButton.vue', import.meta.url)
+const NOTICES_MODULE = 'virtual:hkslgt-notices'
 const OPGG_COMPANION = new URL('./NativeOpggCompanion.vue', import.meta.url)
 const MINI_ACTIVITY = new URL('./native-aux-activity.ts', import.meta.url)
 const TOOLBOX_ICON = new URL('./artwork/toolbox.ico', import.meta.url)
@@ -29,6 +30,29 @@ function replaceOnce(source, anchor, replacement, file) {
     throw new Error(`Expected exactly one native renderer patch anchor in ${file}: ${anchor}`)
   }
   return source.slice(0, first) + replacement + source.slice(first + anchor.length)
+}
+
+function patchTitlebar(source, id) {
+  let code = source.replaceAll('\r\n', '\n')
+  for (const [start, end, replacement] of [
+    ['    <!-- notice -->', '    <!-- github -->', '    <NativeNotices />\n\n'],
+    ['const shouldShowNoticeBadge = computed(', '</script>', '']
+  ]) {
+    const from = code.indexOf(start)
+    const to = code.indexOf(end, from)
+    if (from < 0 || to < 0) throw new Error(`Missing notice block in ${id}`)
+    code = replaceOnce(code, code.slice(from, to), replacement, id)
+  }
+  for (const line of [
+    "import { useAkariApiStore } from '@renderer-shared/shards/akari-api/store'",
+    "import { useSimpleNotificationsStore } from '@main-window/shards/simple-notifications/store'",
+    'const aks = useAkariApiStore()', 'const sns = useSimpleNotificationsStore()',
+    'const sn = useInstance(SimpleNotificationsRenderer)'
+  ]) code = replaceOnce(code, line + '\n', '', id)
+  code = replaceOnce(code, "import { SimpleNotificationsRenderer } from '@main-window/shards/simple-notifications'",
+    `import NativeNotices from '${NOTICES_MODULE}'`, id)
+  return code.replace('Checkmark, Notification', 'Checkmark')
+    .replace('NBadge, NButton, NDropdown', 'NDropdown').replace('computed, h, ref', 'computed, h')
 }
 
 const IPC_TRANSFORMS = {
@@ -625,7 +649,9 @@ async function saveGameHotkey(shortcut: string | null) {
   const opggRoot = join(sourceRoot, 'src/renderer/src-opgg-window').replaceAll('\\', '/')
   const opggView = `${opggRoot}/opgg/OpggView.vue`
   const rendererRoot = join(sourceRoot, 'src/renderer')
+  const titlebar = `${stagedSourcePrefix}src/renderer/src-main-window/components/titlebar/`
   const miniActivity = join(rendererRoot, 'src-aux-window/native-aux-activity.ts').replaceAll('\\', '/')
+  const miniChampionReference = join(rendererRoot, 'src-aux-window/components/MiniChampionReference.vue').replaceAll('\\', '/')
   const opggHtml = join(sourceRoot, 'src/renderer', WINDOW_ENTRIES.opgg).replaceAll('\\', '/')
   transforms.set(`${opggRoot}/App.vue`, [
     ["import { provideOpgg } from './opgg/context'\n", ''],
@@ -695,11 +721,15 @@ const startNativeDrag = ${dragHandler}`
       if (id === 'virtual:hkslgt-game-art-fallback') return fileURLToPath(new URL('./game-art-fallback.mjs', import.meta.url))
       if (id === IPC_MODULE) return IPC_SOURCE
       if (id === GAME_SHORTCUT_MODULE) return gameShortcut
+      if (id === NOTICES_MODULE) return titlebar + 'NativeNotices.vue'
       if (id === MINI_ACTIVITY_MODULE) return miniActivity
+      if (id === MINI_CHAMPION_REFERENCE_MODULE) return miniChampionReference
     },
     load(id) {
       if (id === gameShortcut) return readFileSync(GAME_SHORTCUT_COMPONENT, 'utf8')
+      if (id === titlebar + 'NativeNotices.vue') return readFileSync(new URL('./NativeNotices.vue', import.meta.url), 'utf8')
       if (id === miniActivity) return readFileSync(MINI_ACTIVITY, 'utf8')
+      if (id === miniChampionReference) return readFileSync(new URL('./MiniChampionReference.vue', import.meta.url), 'utf8')
       const file = id.split('?', 1)[0].replaceAll('\\', '/')
       if (file.startsWith(stagedSourcePrefix)) return artworkModule(file.slice(stagedSourcePrefix.length))
     },
@@ -720,6 +750,7 @@ const startNativeDrag = ${dragHandler}`
       }
       const patches = transforms.get(normalized)
       let code = normalized.startsWith(`${stagedSourcePrefix}src/`) ? useMitIconImports(source) : source
+      if (normalized === titlebar + 'CommonButtons.vue') code = patchTitlebar(code, id)
       code = patchNativeMini(code, normalized, rendererRoot, replaceOnce)
       if (patches) {
         code = code.replaceAll('\r\n', '\n')

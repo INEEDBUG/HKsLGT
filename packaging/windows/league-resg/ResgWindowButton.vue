@@ -1,14 +1,22 @@
 <template>
-  <NButton v-if="overview" type="primary" size="small" :disabled="!canShow" :loading="busy" @click="show">
-    {{ t('titlebar.actions.resgWindow') }}
-  </NButton>
+  <template v-if="overview">
+    <span v-if="hint" id="resg-overview-hint" class="resg-hint" role="status">{{ hint }}</span>
+    <NButton v-if="readState === 'failed'" size="small" aria-describedby="resg-overview-hint" @click="loadSnapshot">
+      {{ t('settings.multiWindow.resgWindow.retry') }}
+    </NButton>
+    <NButton v-else type="primary" size="small" :disabled="!canShow" :loading="busy"
+      :aria-describedby="hint ? 'resg-overview-hint' : undefined" @click="show">
+      {{ t(canShow && snapshot.status === 'error' ? 'settings.multiWindow.resgWindow.retry' : 'titlebar.actions.resgWindow') }}
+    </NButton>
+  </template>
   <NTooltip v-else :z-index="75000">
     <template #trigger>
       <div
         class="resg-button-outer"
-        :class="{ 'pointer-events-none opacity-45': !canShow || busy }"
-        :aria-disabled="!canShow"
-        :aria-busy="busy"
+        :class="{ 'opacity-45': !canAct || busy }"
+        :aria-label="tooltip"
+        :aria-disabled="!canAct || busy"
+        :aria-busy="busy || readState === 'checking'"
         role="button"
         tabindex="0"
         @click="show"
@@ -21,7 +29,7 @@
         </div>
       </div>
     </template>
-    {{ canShow ? t('titlebar.actions.resgWindow') : t('titlebar.actions.resgUnavailable') }}
+    {{ tooltip }}
   </NTooltip>
 </template>
 
@@ -61,15 +69,30 @@ const snapshot = reactive<ResgSnapshot>({
 })
 const revision = ref(0)
 let requestId = 0
-const canShow = computed(() => snapshot.enabled && snapshot.available)
+const readState = ref<'checking' | 'loaded' | 'failed'>('checking')
+const canShow = computed(() => readState.value === 'loaded' && snapshot.enabled && snapshot.available)
+const canAct = computed(() => canShow.value || readState.value === 'failed')
+const hint = computed(() => {
+  if (readState.value === 'checking') return t('settings.multiWindow.resgWindow.checking')
+  if (readState.value === 'failed') return t('settings.multiWindow.resgWindow.readFailed')
+  if (!snapshot.enabled) return t('settings.multiWindow.resgWindow.enableFirst')
+  if (!snapshot.available) return t('settings.multiWindow.resgWindow.needChampion')
+  if (snapshot.status === 'error') return t('settings.multiWindow.resgWindow.pageFailed')
+  return ''
+})
+const tooltip = computed(() => {
+  if (!hint.value) return t('titlebar.actions.resgWindow')
+  return canAct.value ? hint.value + ' ' + t('settings.multiWindow.resgWindow.retry') : hint.value
+})
 
 const show = async () => {
+  if (readState.value === 'failed') return loadSnapshot()
   if (!canShow.value || busy.value) return
   const currentRequestId = ++requestId
   const requestRevision = revision.value
   busy.value = true
   try {
-    const next = await ipc.call<ResgSnapshot>(NAMESPACE, 'show')
+    const next = await ipc.call<ResgSnapshot>(NAMESPACE, snapshot.status === 'error' ? 'retry' : 'show')
     if (currentRequestId === requestId && requestRevision === revision.value) {
       Object.assign(snapshot, next)
     }
@@ -83,25 +106,38 @@ const show = async () => {
 ipc.onEventVue(NAMESPACE, 'changed', (next: ResgSnapshot) => {
   revision.value += 1
   Object.assign(snapshot, next)
+  readState.value = 'loaded'
 })
 
-onMounted(async () => {
+async function loadSnapshot() {
+  readState.value = 'checking'
   const requestRevision = revision.value
   const currentRequestId = ++requestId
   try {
     const next = await ipc.call<ResgSnapshot>(NAMESPACE, 'getSnapshot')
     if (currentRequestId === requestId && revision.value === requestRevision) {
       Object.assign(snapshot, next)
+      readState.value = 'loaded'
     }
   } catch {
-    // Main may not have registered the optional controller in a local POC.
+    if (currentRequestId === requestId && revision.value === requestRevision) readState.value = 'failed'
   }
-})
+}
+
+onMounted(loadSnapshot)
 </script>
 
 <style scoped>
 @reference '@renderer-shared/assets/css/tailwind.css';
 
+.resg-hint {
+  grid-column: 1 / -1;
+  max-width: min(275px, 75vw);
+  line-height: 1.5;
+  white-space: normal;
+}
+
+.resg-button-outer[aria-disabled='true'] { cursor: not-allowed; }
 .resg-button-outer {
   display: flex;
   justify-content: center;

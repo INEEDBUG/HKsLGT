@@ -22,7 +22,13 @@
           </NCheckbox>
         </NPopover>
       </div>
-      <p>{{ english ? 'Install updates and restart Toolbox' : '自动下载安装并重启工具箱' }}</p>
+      <p v-if="waitingForIdle" role="status">
+        {{ english ? 'Update pending until League is idle' : '发现新版本，等待客户端空闲' }}
+      </p>
+      <p v-else-if="action === 'preparing'" role="status">
+        {{ english ? 'Downloading and verifying the update…' : '正在下载并验证更新…' }}
+      </p>
+      <p v-else>{{ english ? 'Install updates and restart Toolbox when idle' : '空闲时自动下载安装并重启工具箱' }}</p>
       <NText v-if="preferenceError" type="error" role="alert">
         {{ english ? 'Automatic update settings could not be saved or read.' : '无法保存或读取自动更新设置。' }}
       </NText>
@@ -65,7 +71,10 @@
     <span v-if="action === 'installing' && !confirmationVersion" role="status">
       {{ english ? 'Preparing the update…' : '正在准备更新…' }}
     </span>
-    <NText v-if="actionError" class="update-error" type="error" role="alert">
+    <NText v-if="actionError === 'interrupted'" class="update-error" type="warning" role="status">
+      {{ english ? 'Could not confirm League is idle. Toolbox stayed open. Retry after the installer closes.' : '暂时无法确认客户端空闲，工具箱保持运行。请等安装器关闭后再重试。' }}
+    </NText>
+    <NText v-else-if="actionError" class="update-error" type="error" role="alert">
       {{ actionError === 'install'
         ? (english ? 'The update could not start. Try again or download the installer.' : '无法启动更新。你可以重试或仅下载安装包。')
         : (english ? 'The installer could not be downloaded. Try again.' : '无法下载安装包，请重试。') }}
@@ -86,6 +95,11 @@
         {{ english
           ? 'After the download is verified, the Toolbox will close and install the update. It will reopen when installation succeeds. League of Legends and its client will stay open. Windows may ask you to confirm.'
           : '安装包下载并验证通过后，工具箱会关闭并自动安装，安装成功后会重新打开。英雄联盟和游戏客户端会继续运行。Windows 可能会请求确认。' }}
+      </p>
+      <p v-if="!leagueIdle" class="update-description" role="status">
+        {{ english
+          ? 'Updating now interrupts Toolbox features until it reopens. Wait for the lobby if you need them this match.'
+          : '现在更新会暂时中断选人小窗等功能。本局还需要这些功能时，请回到大厅后再更新。' }}
       </p>
       <NCheckbox v-model:checked="deleteInstaller" :disabled="action === 'installing'">
         {{ english ? 'Delete this installer after a successful update' : '更新成功后删除本次安装包' }}
@@ -130,9 +144,11 @@ const automatic = ref<AutomaticUpdatePreferences>({ enabled: false, deleteInstal
 const preferenceError = ref(false)
 const status = ref<'idle' | 'checking' | 'current' | 'available' | 'error'>('idle')
 const update = ref<string | null>(null)
-const action = ref<'downloading' | 'installing' | null>(null)
-const actionError = ref<'download' | 'install' | null>(null)
+const action = ref<'downloading' | 'preparing' | 'installing' | null>(null)
+const actionError = ref<'download' | 'install' | 'interrupted' | null>(null)
 const confirmationOpen = ref(false)
+const waitingForIdle = ref(false)
+let idleRetry: ReturnType<typeof setTimeout> | undefined
 let autoChecked = false
 let preferencesLoaded = false
 let automaticTimer: ReturnType<typeof setInterval> | undefined
@@ -170,25 +186,29 @@ function saveAutomaticPreferences(next: AutomaticUpdatePreferences) {
 </script>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted } from 'vue'
+import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import { NButton, NCheckbox, NModal, NPopover, NSwitch, NText } from 'naive-ui'
 import { useInstance } from '@renderer-shared/shards'
 import { useAppCommonStore } from '@renderer-shared/shards/app-common/store'
 import { AkariIpcRenderer } from '@renderer-shared/shards/ipc'
+import { useLeagueClientStore } from '@renderer-shared/shards/league-client/store'
 import { useSelfUpdateStore } from '@renderer-shared/shards/self-update/store'
 
 defineProps<{ showAutomaticOptions?: boolean }>()
 
 const app = useAppCommonStore()
+const client = useLeagueClientStore()
 const preferences = useSelfUpdateStore()
 const ipc = useInstance(AkariIpcRenderer)
 const english = computed(() => app.settings.locale.startsWith('en'))
 const automaticDescription = computed(() => english.value
-  ? 'Download and verify updates, then close, update and reopen Toolbox. League stays open.'
-  : '发现新版本时自动下载并验证，退出工具箱、安装更新，再重新打开工具箱。不会关闭游戏。')
+  ? 'Toolbox waits until League is idle, then downloads, verifies, installs and restarts. League stays open.'
+  : '排队、选人、对局和结算期间暂缓更新。空闲后自动下载、验证并安装，随后重新打开工具箱。不会关闭游戏。')
+const leagueIdle = computed(() => client.connectionState === 'disconnected' ||
+  (client.connectionState === 'connected' && (client.gameflow.phase === 'None' || client.gameflow.phase === 'Lobby')))
 const busy = computed(() => status.value === 'checking' || action.value !== null)
 const manualUpdateAvailable = computed(() =>
-  !automatic.value.enabled || automatic.value.attempt?.version === update.value ||
+  !automatic.value.enabled || waitingForIdle.value || automatic.value.attempt?.version === update.value ||
   actionError.value !== null || preferenceError.value
 )
 const confirmationVersion = ref<string | null>(null)
@@ -250,11 +270,26 @@ async function confirmInstall() {
   await install(version, deleteInstaller.value)
 }
 
-async function install(version: string, removeInstaller: boolean) {
+async function install(version: string, removeInstaller: boolean, background = false) {
+  clearIdleWait()
   action.value = 'installing'
   actionError.value = null
   try {
-    await ipc.call('league-update-main', 'installUpdate', version, removeInstaller)
+    if (background) {
+      const result = await ipc.call<{ deferred?: boolean; interrupted?: boolean } | null>(
+        'league-update-main', 'installAutomaticUpdate', version, removeInstaller
+      )
+      if (result?.deferred) {
+        action.value = null
+        waitForIdle()
+      } else if (result?.interrupted) {
+        // The installer is already waiting for exit. Keep the recorded attempt.
+        action.value = null
+        actionError.value = 'interrupted'
+      }
+    } else {
+      await ipc.call('league-update-main', 'installUpdate', version, removeInstaller)
+    }
     // Installation was handed off. Keep the actions disabled while the Toolbox exits.
   } catch {
     actionError.value = 'install'
@@ -263,17 +298,52 @@ async function install(version: string, removeInstaller: boolean) {
   }
 }
 
+function clearIdleWait() {
+  waitingForIdle.value = false
+  clearTimeout(idleRetry)
+  idleRetry = undefined
+}
+
+function waitForIdle() {
+  // Deferring is not a failed installation. Preserve the retry limit for genuine failures.
+  if (automatic.value.attempt && !saveAutomaticPreferences({ ...automatic.value, attempt: null })) return
+  waitingForIdle.value = true
+  // The native check can see a starting, disconnected or second client before Vue can.
+  // If the UI already looks idle there might be no further phase event.
+  if (leagueIdle.value) idleRetry = setTimeout(resumeWhenIdle, 5 * 60 * 1000)
+}
+
+function resumeWhenIdle() {
+  if (waitingForIdle.value && leagueIdle.value) void runAutomaticCheck()
+}
+
+watch(leagueIdle, resumeWhenIdle)
+
 async function runAutomaticCheck(manual = false) {
-  if (!automatic.value.enabled) return
+  if (!automatic.value.enabled || busy.value || confirmationOpen.value) return
+  clearIdleWait()
   const version = await check(manual)
   if (!version || !automatic.value.enabled || busy.value || confirmationOpen.value) return
 
   const now = Date.now()
-  const { attempt, deleteInstaller } = automatic.value
+  const { attempt } = automatic.value
   if (attempt?.version === version && Math.abs(now - attempt.at) < automaticRetryDelay) return
+  if (!leagueIdle.value) return waitForIdle()
   // Persist before handing off so a failed install that reopens this version cannot trigger a loop.
   if (!saveAutomaticPreferences({ ...automatic.value, attempt: { version, at: now } })) return
-  await install(version, deleteInstaller)
+  action.value = 'preparing'
+  actionError.value = null
+  try {
+    await ipc.call('league-update-main', 'prepareUpdate', version)
+  } catch {
+    actionError.value = 'download'
+    return
+  } finally {
+    action.value = null
+  }
+  if (!automatic.value.enabled) return
+  if (!leagueIdle.value) return waitForIdle()
+  await install(version, automatic.value.deleteInstaller, true)
 }
 
 function startAutomaticChecks() {
@@ -288,6 +358,7 @@ function setAutomaticEnabled(enabled: boolean) {
   if (enabled) {
     startAutomaticChecks()
   } else {
+    clearIdleWait()
     clearInterval(automaticTimer)
     automaticTimer = undefined
   }

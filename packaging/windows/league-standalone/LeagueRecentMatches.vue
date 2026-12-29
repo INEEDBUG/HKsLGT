@@ -1,7 +1,8 @@
 <template>
-  <ol v-if="matches.length" class="recent-matches">
+  <slot name="header" :options="modeOptions" :current="currentMode" :change-mode="changeMode" />
+  <ol v-if="matches.length" class="recent-matches" :class="{ 'has-pages': currentMode.count > pageSize }">
     <li v-for="match in matches" :key="match.gameId" class="recent-entry">
-      <button type="button" class="recent-row" @click="emit('open')">
+      <button type="button" class="recent-row" aria-haspopup="dialog" @click="selectedId = match.gameId">
         <span class="recent-avatar" aria-hidden="true">
           <img :key="match.championId" :src="LeagueClientRenderer.url(championIconUri(match.championId))"
             alt="" draggable="false" referrerpolicy="no-referrer" @error="hideAvatar" />
@@ -11,7 +12,7 @@
             {{ client.gameData.championName(match.championId) }}
           </strong>
           <span class="recent-secondary">
-            {{ match.gameMode === 'KIWI' ? (english ? 'ARAM Mayhem' : '海克斯大乱斗') : (english ? 'ARAM' : '极地大乱斗') }}
+            {{ modeName(match.gameMode) }}
           </span>
         </span>
         <span class="recent-score">
@@ -29,7 +30,52 @@
       </button>
     </li>
   </ol>
-  <p v-else class="recent-status" role="status">{{ statusText }}</p>
+  <div v-if="matches.length && status !== 'unavailable'" class="recent-paging">
+    <span aria-live="polite">
+      {{ english ? 'Last 20 games' : '最近 20 场' }} · {{ offset + 1 }}–{{ offset + matches.length }} / {{ currentMode.count }}
+    </span>
+    <template v-if="currentMode.count > pageSize">
+      <button type="button" :disabled="offset === 0" @click="turnPage(-1)">{{ english ? 'Newer' : '上一页' }}</button>
+      <button type="button" :disabled="offset + pageSize >= currentMode.count" @click="turnPage(1)">{{ english ? 'Older' : '下一页' }}</button>
+    </template>
+  </div>
+  <div v-if="!matches.length || status === 'unavailable'" :class="matches.length ? 'recent-notice' : 'recent-status'" role="status">
+    <span>{{ statusText }}</span>
+    <NButton v-if="status === 'unavailable'" size="small" @click="retry">{{ english ? 'Retry' : '重试' }}</NButton>
+  </div>
+
+  <NModal :show="!!selected" preset="card" role="dialog" :aria-label="english ? 'Match details' : '对局详情'"
+    style="width: min(442px, calc(100vw - 32px))" @update:show="closeDetails">
+    <template #header>
+      <div v-if="selected" class="match-heading">
+        <span>{{ client.gameData.championName(selected.championId) }}</span>
+        <strong :data-outcome="selected.outcome">{{ outcomeText[selected.outcome][english ? 1 : 0] }}</strong>
+      </div>
+    </template>
+    <div v-if="selected" class="match-details">
+      <p>{{ modeName(selected.gameMode) }} · {{ matchDate.format(selected.gameCreation) }} · {{ durationText(selected.gameDuration) }}</p>
+      <dl>
+        <div><dt>{{ english ? 'Kills / Deaths / Assists' : '击杀 / 死亡 / 助攻' }}</dt>
+          <dd>{{ selected.kills }} / {{ selected.deaths }} / {{ selected.assists }}</dd></div>
+        <div><dt>{{ english ? 'Champion level' : '英雄等级' }}</dt><dd>{{ statText(selected.champLevel) }}</dd></div>
+        <div><dt>{{ english ? 'Damage to champions' : '对英雄伤害' }}</dt><dd>{{ statText(selected.totalDamageDealtToChampions) }}</dd></div>
+        <div><dt>{{ english ? 'Damage taken' : '承受伤害' }}</dt><dd>{{ statText(selected.totalDamageTaken) }}</dd></div>
+        <div><dt>{{ english ? 'Gold earned' : '获得金币' }}</dt><dd>{{ statText(selected.goldEarned) }}</dd></div>
+        <div><dt>{{ english ? 'Minions killed' : '击杀小兵' }}</dt><dd>{{ statText(selected.totalMinionsKilled) }}</dd></div>
+        <div v-if="selected.gameMode === 'KIWI'" class="match-build">
+          <dt>{{ english ? 'Mayhem augments' : '本局强化' }}</dt>
+          <dd>{{ buildText(selected.augmentIds, 'augments') }}</dd>
+        </div>
+        <div class="match-build">
+          <dt>{{ english ? 'Final items' : '最终装备' }}</dt>
+          <dd>{{ buildText(selected.itemIds, 'items') }}</dd>
+        </div>
+      </dl>
+      <p v-if="status === 'unavailable'" role="status">{{ statusText }}</p>
+      <p>{{ english ? 'Your own stats from the League client. Names use the current catalog. Unknown entries show their ID.'
+        : '仅显示客户端提供的本人数据。名称来自当前目录，无法确认时显示编号。' }}</p>
+    </div>
+  </NModal>
 </template>
 
 <script setup lang="ts">
@@ -40,10 +86,10 @@ import { useLeagueClientStore } from '@renderer-shared/shards/league-client/stor
 import { useSgpStore } from '@renderer-shared/shards/sgp/store'
 import { computeWinResult, type WinResult } from '@shared/data-adapter/match-history/win-result'
 import type { Game } from '@shared/types/league-client/match-history'
+import { NButton, NModal } from 'naive-ui'
 import { computed, onActivated, onDeactivated, onScopeDispose, ref, shallowRef, watch } from 'vue'
 
 const props = defineProps<{ english: boolean }>()
-const emit = defineEmits<{ open: [] }>()
 
 const client = useLeagueClientStore()
 const api = useInstance(LeagueClientRenderer).api.matchHistory
@@ -58,6 +104,7 @@ const sessionKey = computed(() => {
 })
 
 type AramMode = 'ARAM' | 'KIWI'
+type ModeFilter = AramMode | 'all'
 type RecentMatch = Pick<Game, 'gameId' | 'gameCreation' | 'gameDuration'> & {
   gameMode: AramMode
   championId: number
@@ -65,19 +112,85 @@ type RecentMatch = Pick<Game, 'gameId' | 'gameCreation' | 'gameDuration'> & {
   kills: number
   deaths: number
   assists: number
+  champLevel: number | null
+  totalDamageDealtToChampions: number | null
+  totalDamageTaken: number | null
+  goldEarned: number | null
+  totalMinionsKilled: number | null
+  itemIds: number[]
+  augmentIds: number[]
 }
 
 const active = ref(true)
 onActivated(() => { active.value = true })
 onDeactivated(() => { active.value = false })
 
-const matches = shallowRef<RecentMatch[]>([])
+const page = shallowRef<RecentMatch[]>([])
+const filter = ref<ModeFilter>('all')
+const modeOptions = computed(() => (['all', 'KIWI', 'ARAM'] as const).map(key => {
+  const count = key === 'all' ? page.value.length : page.value.filter(row => row.gameMode === key).length
+  const title = key === 'all' ? (props.english ? 'All ARAM' : '全部大乱斗') : modeName(key)
+  const short = key === 'all' ? (props.english ? 'All' : '全部')
+    : key === 'KIWI' ? (props.english ? 'Mayhem' : '海斗') : (props.english ? 'ARAM' : '极地')
+  return { key, count, label: title + ' · ' + count, short: short + ' · ' + count }
+}))
+const currentMode = computed(() => modeOptions.value.find(option => option.key === filter.value)!)
+const pageSize = 4
+const offset = ref(0)
+const filtered = computed(() => page.value.filter(row => filter.value === 'all' || row.gameMode === filter.value))
+const matches = computed(() => filtered.value.slice(offset.value, offset.value + pageSize))
+const selectedId = ref<number | null>(null)
+const selected = computed(() => matches.value.find(match => match.gameId === selectedId.value))
+
+function changeMode(key: ModeFilter) {
+  selectedId.value = null
+  filter.value = key
+  offset.value = 0
+}
+
+function turnPage(direction: -1 | 1) {
+  const next = offset.value + direction * pageSize
+  if (next >= 0 && next < filtered.value.length) offset.value = next
+}
+
+function closeDetails(show: boolean) {
+  if (!show) selectedId.value = null
+}
+
+function modeName(mode: AramMode) {
+  if (mode === 'KIWI') return props.english ? 'ARAM Mayhem' : '海克斯大乱斗'
+  return props.english ? 'ARAM' : '极地大乱斗'
+}
+
+function statText(value: number | null) {
+  return value === null ? '—' : value.toLocaleString(locale.value)
+}
+
+function buildText(ids: number[], kind: 'items' | 'augments') {
+  if (!ids.length) return props.english ? 'Not provided by the client' : '客户端未提供'
+  return ids.map(id => {
+    const fallback = '#' + id
+    if (kind === 'items') {
+      const item = client.gameData.items[id]
+      return item?.id === id && item.name?.trim() || fallback
+    }
+    // The shared catalog also includes Arena. Follow the pinned history filter's KIWI range.
+    const augment = client.gameData.augments[id]
+    return id >= 1001 && id <= 3000 && augment?.id === id && augment.nameTRA?.trim() || fallback
+  }).join(' · ')
+}
+
 const status = ref<'idle' | 'loading' | 'ready' | 'unavailable'>('idle')
 const statusText = computed(() => {
   switch (status.value) {
     case 'loading': return props.english ? 'Loading recent matches…' : '正在读取近期战绩…'
-    case 'ready': return props.english ? 'No ARAM matches in the recent record.' : '最近记录中暂无大乱斗战绩。'
-    case 'unavailable': return props.english ? 'Recent matches are temporarily unavailable.' : '暂时无法读取近期战绩。'
+    case 'ready': {
+      const name = filter.value === 'all' ? (props.english ? 'ARAM' : '大乱斗') : modeName(filter.value)
+      return props.english ? `No verified ${name} records in the last 20 games.` : `最近 20 场中没有可确认的${name}记录。`
+    }
+    case 'unavailable':
+      if (matches.value.length) return props.english ? 'Refresh failed. Showing previous results.' : '刷新失败，仍显示上次的战绩。'
+      return props.english ? 'Recent matches are temporarily unavailable.' : '暂时无法读取近期战绩。'
     default: return props.english ? 'Sign in to the League client to view your matches.' : '登录英雄联盟客户端后可查看战绩。'
   }
 })
@@ -86,11 +199,13 @@ let request: AbortController | undefined
 watch(
   [active, sessionKey, () => client.gameflow.phase === 'EndOfGame'],
   ([visible, session, postGame], [wasVisible, previousSession, wasPostGame]) => {
-    if (!visible || !session) {
+    if (!visible || !session || session !== previousSession) {
       request?.abort()
-      matches.value = []
+      changeMode('all')
+      page.value = []
       status.value = 'idle'
-    } else if (!wasVisible || session !== previousSession || (postGame && !wasPostGame)) {
+    }
+    if (visible && session && (!wasVisible || session !== previousSession || (postGame && !wasPostGame))) {
       void loadMatches(session)
     }
   },
@@ -98,29 +213,40 @@ watch(
 )
 onScopeDispose(() => request?.abort())
 
+function retry() {
+  if (status.value === 'unavailable' && active.value && sessionKey.value) void loadMatches(sessionKey.value)
+}
+
 async function loadMatches(session: string) {
   request?.abort()
   const controller = new AbortController()
   request = controller
   const player = puuid.value.toLowerCase()
   const isCurrent = () => !controller.signal.aborted && active.value && sessionKey.value === session
-  matches.value = []
   status.value = 'loading'
   try {
-    // The latest LCU page includes other queues. Use one page and keep up to four ARAM matches.
+    // Project only this page. Changing mode must not trigger another client read.
     const { data } = await api.getMatchHistory(player, 0, 19, { signal: controller.signal })
     if (!isCurrent()) return
 
     const games = data.games.games
     if (!Array.isArray(games)) throw new Error('Invalid match history page')
-    const aramGames = games.filter(game => game?.gameMode === 'ARAM' || game?.gameMode === 'KIWI')
+    const aramGames = games.slice(0, 20).filter(game => game?.gameMode === 'ARAM' || game?.gameMode === 'KIWI')
     const rows = new Map<number, RecentMatch>()
     for (const game of aramGames) {
       const row = projectMatch(game, player)
       if (row && !rows.has(row.gameId)) rows.set(row.gameId, row)
     }
-    matches.value = [...rows.values()].sort((a, b) => b.gameCreation - a.gameCreation).slice(0, 4)
-    status.value = aramGames.length && !matches.value.length ? 'unavailable' : 'ready'
+    if (aramGames.length && !rows.size) {
+      status.value = 'unavailable'
+      return
+    }
+    page.value = [...rows.values()].sort((a, b) => b.gameCreation - a.gameCreation)
+    const selectedIndex = filtered.value.findIndex(row => row.gameId === selectedId.value)
+    if (selectedIndex >= 0) offset.value = Math.floor(selectedIndex / pageSize) * pageSize
+    else if (offset.value >= filtered.value.length) offset.value = 0
+    if (!selected.value) selectedId.value = null
+    status.value = 'ready'
   } catch {
     if (isCurrent()) status.value = 'unavailable'
   } finally {
@@ -155,11 +281,21 @@ function projectMatch(game: Game, player: string): RecentMatch | null {
 
   const endOfGameResult = typeof game.endOfGameResult === 'string' ? game.endOfGameResult : undefined
 
+  const { champLevel, totalDamageDealtToChampions, totalDamageTaken, goldEarned, totalMinionsKilled } = participant.stats
+  const count = (value: number) => Number.isSafeInteger(value) && value >= 0 ? value : null
+  const { item0, item1, item2, item3, item4, item5, item6, playerAugment1, playerAugment2,
+    playerAugment3, playerAugment4, playerAugment5, playerAugment6 } = participant.stats
+  const validId = (id: number) => Number.isSafeInteger(id) && id > 0
   return {
     gameId, gameCreation, gameDuration, gameMode,
+    itemIds: [item0, item1, item2, item3, item4, item5, item6].filter(validId),
+    augmentIds: gameMode === 'KIWI' ? [playerAugment1, playerAugment2, playerAugment3,
+      playerAugment4, playerAugment5, playerAugment6].filter(validId) : [],
     championId: participant.championId,
     outcome: computeWinResult(endOfGameResult, participant.stats).result,
-    kills, deaths, assists
+    kills, deaths, assists,
+    champLevel: count(champLevel), totalDamageDealtToChampions: count(totalDamageDealtToChampions),
+    totalDamageTaken: count(totalDamageTaken), goldEarned: count(goldEarned), totalMinionsKilled: count(totalMinionsKilled)
   }
 }
 
@@ -252,8 +388,8 @@ function durationText(seconds: number) {
 .recent-secondary { margin-top: 3px; color: var(--hk-muted); font-size: 12px; line-height: 1.2; }
 .recent-score { font-variant-numeric: tabular-nums; }
 .recent-result { text-align: right; }
-.recent-result [data-outcome='win'] { color: var(--hk-win); }
-.recent-result [data-outcome='loss'] { color: var(--hk-loss); }
+[data-outcome='win'] { color: var(--hk-win); }
+[data-outcome='loss'] { color: var(--hk-loss); }
 .recent-chevron {
   width: 6px;
   height: 6px;
@@ -262,12 +398,59 @@ function durationText(seconds: number) {
   border-width: 1px 1px 0 0;
   transform: rotate(45deg);
 }
-.recent-status {
-  display: grid;
-  place-items: center;
-  min-height: calc(4 * clamp(56px, var(--hk-row, 66px), 86px));
-  margin: 0;
+.recent-status, .recent-notice {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
   color: var(--hk-muted);
   text-align: center;
+}
+.recent-status, .recent-matches.has-pages { min-height: calc(4 * clamp(56px, var(--hk-row, 66px), 86px)); }
+.recent-status { flex-direction: column; }
+.recent-notice { padding-block: 5px; font-size: 12px; }
+.recent-paging {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  color: var(--hk-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.recent-paging span { margin-right: auto; }
+.recent-paging button {
+  background: transparent;
+  color: var(--hk-action);
+  border: 0;
+  border-radius: 8px;
+  padding: 5px 7px;
+  cursor: pointer;
+  font: inherit;
+}
+.recent-paging button:disabled { color: var(--hk-muted); opacity: .65; cursor: default; }
+.recent-paging button:enabled:hover { background: var(--hk-tint); }
+.match-heading { display: flex; align-items: center; gap: 12px; }
+.match-heading strong { font-size: 14px; }
+.match-details {
+  max-height: calc(100vh - 134px);
+  overflow-y: auto;
+  font-variant-numeric: tabular-nums;
+  color: var(--hk-ink);
+}
+.match-details dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 15px;
+  padding-block: 17px;
+  margin-block: 14px;
+  border-block: 1px solid var(--hk-line);
+}
+.match-details p, .match-details dt { margin: 0; font-size: 13px; color: var(--hk-muted); }
+.match-details dd { margin: 2px 0 0; font-size: 19px; font-weight: 650; line-height: 1.3; }
+.match-build { grid-column: 1 / -1; }
+.match-build dd { font-size: 15px; line-height: 1.5; overflow-wrap: anywhere; }
+@media (max-height: 600px) {
+  .match-details dl { gap: 10px; padding-block: 12px; margin-block: 10px; }
 }
 </style>

@@ -185,6 +185,22 @@ pub(super) async fn check(app: &AppHandle) {
            document.querySelector('[data-action="leave-game"]')?.disabled === true"#,
         "real bench shown without exposing an ally or enabling any write", || {},
     ).await;
+    aux.eval("document.querySelector('.mini-bench-header .reference-entry')?.click()")
+        .unwrap();
+    // This test window may stay in the background. Check the keyboard target
+    // inside its document without forcing the user's foreground window to change.
+    check_renderer(
+        &aux,
+        r#"document.activeElement?.matches('.reference-dialog:modal .reference-search') === true &&
+           (!document.hasFocus() || document.activeElement.matches(':focus')) &&
+           document.querySelector('.reference-dialog [data-reference-favorite="103"]') !== null &&
+           document.querySelector('.reference-dialog [data-reference-favorite="22"]') !== null &&
+           !document.querySelector('.reference-dialog [data-reference-favorite="55"]')"#,
+        "champion info includes only the player and valid bench, with search as keyboard target",
+        || {},
+    )
+    .await;
+    assert_eq!(server.scene.lock().unwrap().writes.len(), writes);
     aux.eval(r#"
         window.__TAURI__.core.invoke('league_call', {
             namespace: 'aux-activity-main', method: 'swapBenchChampion', args: [22]
@@ -210,11 +226,27 @@ pub(super) async fn check(app: &AppHandle) {
     runtime.sample_fixture(app, &client).await;
     check_renderer(
         &aux,
-        &format!("({VISIBLE_CHAMPION}) && document.querySelector('.bench') === null"),
+        &format!(
+            r#"({VISIBLE_CHAMPION}) && !document.querySelector('.bench') &&
+               !document.querySelector('.reference-dialog [data-reference-favorite="22"]')"#
+        ),
         "known KIWI and real champion survive a missing selection endpoint without fake bench data",
         || {},
     )
     .await;
+
+    aux.eval(
+        "document.querySelector('.reference-dialog[open] .reference-heading button')?.click()",
+    )
+    .unwrap();
+    check_renderer(
+        &aux,
+        "!document.querySelector('.reference-dialog[open]')",
+        "champion info dismisses without a selection action",
+        || {},
+    )
+    .await;
+    assert_eq!(server.scene.lock().unwrap().writes.len(), writes);
 
     selection["localPlayerCellId"] = json!(2);
     selection["myTeam"] = json!([{"cellId":2,"puuid":PLAYER,"championId":103}]);

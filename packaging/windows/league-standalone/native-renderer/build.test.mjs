@@ -1036,7 +1036,7 @@ function nativeUpdateButton() {
   const script = stripTypeScriptTypes(`${state}
     function instantiateButton(
       onMounted, onBeforeUnmount, defineProps, useAppCommonStore, useSelfUpdateStore,
-      useInstance, AkariIpcRenderer
+      useInstance, AkariIpcRenderer, useLeagueClientStore, watch
     ) {
       ${setup}
       return {
@@ -1068,16 +1068,20 @@ function automaticUpdateStorage(saved = null) {
 function mountUpdateButtons(call, {
   storage = automaticUpdateStorage(),
   setTimer = () => 1,
-  clearTimer = () => {}
+  clearTimer = () => {},
+  client = { connectionState: 'disconnected', gameflow: { phase: null } },
+  observe = () => {},
+  delay = () => 1,
+  cancelDelay = () => {}
 } = {}) {
   const { script } = nativeUpdateButton()
   const createButton = new Function(
-    'ref', 'computed', 'localStorage', 'setInterval', 'clearInterval',
+    'ref', 'computed', 'localStorage', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout',
     `${script}\nreturn instantiateButton`
   )(
     (value) => ({ value }),
     (getter) => ({ get value() { return getter() } }),
-    storage, setTimer, clearTimer
+    storage, setTimer, clearTimer, delay, cancelDelay
   )
   return (autoCheckUpdates) => {
     let mounted
@@ -1088,7 +1092,9 @@ function mountUpdateButtons(call, {
       () => ({ settings: { locale: 'zh-CN' } }),
       () => ({ settings: { autoCheckUpdates } }),
       () => ({ call }),
-      {}
+      {},
+      () => client,
+      observe
     )
     mounted()
     return button
@@ -1270,7 +1276,8 @@ test('explicit opt-in checks immediately, installs without confirmation, and use
   assert.equal(second.confirmationVersion.value, null)
   assert.deepEqual(calls, [
     ['league-update-main', 'check'],
-    ['league-update-main', 'installUpdate', availableVersion, true]
+    ['league-update-main', 'prepareUpdate', availableVersion],
+    ['league-update-main', 'installAutomaticUpdate', availableVersion, true]
   ])
   const saved = JSON.parse(storage.getItem(automaticPreferencesKey))
   assert.equal(saved.enabled, true)
@@ -1334,7 +1341,99 @@ test('periodic updates respect persisted backoff and explicit manual retry can s
     if (args[1] === 'check') return { availableVersion }
   }, { storage: automaticUpdateStorage(saved) })(false)
   await new Promise(setImmediate)
-  assert.deepEqual(calls.at(-1), ['league-update-main', 'installUpdate', availableVersion, true])
+  assert.deepEqual(calls.at(-1), ['league-update-main', 'installAutomaticUpdate', availableVersion, true])
+})
+
+test('automatic updates wait through the entire match, then recheck once across both overview controls', async () => {
+  const client = { connectionState: 'connected', gameflow: { phase: 'Matchmaking' } }
+  const storage = automaticUpdateStorage({ enabled: true, deleteInstaller: true, attempt: null })
+  const observers = []
+  const calls = []
+  const mount = mountUpdateButtons(async (_, method, ...args) => {
+    calls.push([method, ...args])
+    if (method === 'check') return { availableVersion: '1.0.1-beta.4' }
+  }, { client, storage, observe: (source, callback) => observers.push(() => callback(source.value)) })
+  const button = mount(false)
+  mount(false)
+  await new Promise(setImmediate)
+  for (const phase of ['ReadyCheck', 'ChampSelect', 'GameStart', 'InProgress', 'Reconnect',
+    'WatchInProgress', 'WaitingForStats', 'PreEndOfGame', 'EndOfGame', 'TerminatedInError', null, 'unknown']) {
+    client.gameflow.phase = phase
+    observers.forEach(notify => notify())
+    await new Promise(setImmediate)
+    assert.deepEqual(calls, [['check']], String(phase))
+  }
+  assert.equal(button.automatic.value.attempt, null)
+  client.gameflow.phase = 'Lobby'
+  observers.forEach(notify => notify())
+  await new Promise(setImmediate)
+  assert.deepEqual(calls, [['check'], ['check'], ['prepareUpdate', '1.0.1-beta.4'],
+    ['installAutomaticUpdate', '1.0.1-beta.4', true]])
+})
+
+test('busy or opted-out during an automatic download never hands off the installer', async () => {
+  for (const optOut of [true, false]) {
+    const client = { connectionState: 'connected', gameflow: { phase: 'None' } }
+    const download = Promise.withResolvers()
+    const calls = []
+    const storage = automaticUpdateStorage({ enabled: true, deleteInstaller: false, attempt: null })
+    const button = mountUpdateButtons(async (_, method) => {
+      calls.push(method)
+      if (method === 'check') return { availableVersion: '1.0.1-beta.4' }
+      if (method === 'prepareUpdate') return download.promise
+    }, { client, storage })(false)
+    await new Promise(setImmediate)
+    if (optOut) button.setAutomaticEnabled(false)
+    else client.gameflow.phase = 'ReadyCheck'
+    download.resolve()
+    await new Promise(setImmediate)
+    assert.deepEqual(calls, ['check', 'prepareUpdate'])
+    assert.equal(button.action.value, null)
+    assert.equal(JSON.parse(storage.getItem(automaticPreferencesKey)).attempt, null)
+  }
+})
+
+test('a native idle veto retains consent, allows cancellation and never consumes the retry budget', async () => {
+  const storage = automaticUpdateStorage({ enabled: true, deleteInstaller: true, attempt: null })
+  const calls = []
+  let retry
+  const button = mountUpdateButtons(async (_, method) => {
+    calls.push(method)
+    if (method === 'check') return { availableVersion: '1.0.1-beta.4' }
+    if (method === 'installAutomaticUpdate') return { deferred: true }
+  }, { storage, delay: callback => { retry = callback; return 1 } })(false)
+  await new Promise(setImmediate)
+  assert.equal(button.action.value, null)
+  assert.equal(button.actionError.value, null)
+  assert.equal(button.automatic.value.attempt, null)
+  assert.equal(button.automatic.value.deleteInstaller, true)
+  button.setAutomaticEnabled(false)
+  await retry()
+  assert.deepEqual(calls, ['check', 'prepareUpdate', 'installAutomaticUpdate'])
+})
+
+test('a queue starting during installer confirmation cannot launch a second installer on return to lobby', async () => {
+  const client = { connectionState: 'connected', gameflow: { phase: 'Lobby' } }
+  const storage = automaticUpdateStorage({ enabled: true, deleteInstaller: false, attempt: null })
+  const calls = []
+  let notify
+  const button = mountUpdateButtons(async (_, method) => {
+    calls.push(method)
+    if (method === 'check') return { availableVersion: '1.0.1-beta.4' }
+    if (method === 'installAutomaticUpdate') {
+      client.gameflow.phase = 'ReadyCheck'
+      notify()
+      return { interrupted: true }
+    }
+  }, { client, storage, observe: (_, callback) => { notify = callback } })(false)
+  await new Promise(setImmediate)
+  assert.equal(button.action.value, null)
+  assert.equal(button.actionError.value, 'interrupted')
+  assert.equal(JSON.parse(storage.getItem(automaticPreferencesKey)).attempt.version, '1.0.1-beta.4')
+  client.gameflow.phase = 'Lobby'
+  notify()
+  await new Promise(setImmediate)
+  assert.deepEqual(calls, ['check', 'prepareUpdate', 'installAutomaticUpdate'])
 })
 
 test('a storage failure cannot enable automatic updates or start an unrecorded attempt', async () => {

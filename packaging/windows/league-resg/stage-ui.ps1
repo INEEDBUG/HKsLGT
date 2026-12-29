@@ -81,6 +81,11 @@ $enResg = @'
       close: Close
       scope: 'Scope: Hextech ARAM only. Other modes wait without opening a window.'
       genericError: RESG action failed. Try again.
+      checking: Checking RESG status…
+      enableFirst: Enable RESG in Window settings first.
+      needChampion: Choose a champion in ARAM Mayhem to view builds.
+      readFailed: Could not check RESG status.
+      pageFailed: Could not load RESG builds.
 '@
 $zhResg = @'
     resgWindow:
@@ -112,6 +117,11 @@ $zhResg = @'
       close: 关闭
       scope: '范围：仅海克斯大乱斗。其他模式保持等待，不弹出窗口。'
       genericError: RESG 操作失败，请重试。
+      checking: 正在读取 RESG 状态…
+      enableFirst: 请先在「窗口设置」中启用 RESG 窗口。
+      needChampion: 海克斯大乱斗选定英雄后可查看出装。
+      readFailed: 暂时无法读取 RESG 状态。
+      pageFailed: RESG 出装页面加载失败。
 '@
 Replace-TextExactlyOnce $enSettings "    ongoingGameWindow:" ($enResg.TrimEnd() + $nl + "    ongoingGameWindow:")
 Replace-TextExactlyOnce $zhSettings "    ongoingGameWindow:" ($zhResg.TrimEnd() + $nl + "    ongoingGameWindow:")

@@ -78,7 +78,8 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $source = Join-Path $env:RUNNER_TEMP 'akari-source'
           ./packaging/windows/tests/verify-version.ps1
-          node --test packaging/windows/league-standalone/native-renderer/build.test.mjs packaging/windows/league-standalone/native-renderer/desktop-ui.test.mjs packaging/windows/league-standalone/native-renderer/tauri-ipc.test.mjs packaging/windows/league-standalone/league-update.test.mjs packaging/windows/league-standalone/companion-window-demand.test.mjs packaging/windows/league-standalone/league-profile.test.mjs
+          $rendererTests = Get-ChildItem -Path packaging/windows/league-standalone/native-renderer, packaging/windows/league-standalone -File -Filter '*.test.mjs'
+          node --test $rendererTests.FullName
           node packaging/windows/league-standalone/test-native-shell-links.cjs $source
           ./packaging/windows/league-standalone/test-stage-logger.ps1 -PinnedSource $source
 

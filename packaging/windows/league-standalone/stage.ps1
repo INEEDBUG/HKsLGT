@@ -213,14 +213,14 @@ import { companionWindowDemand } from '../companion-window-demand'
 $sidebar = Join-Path $renderer 'components\sidebar\Sidebar.vue'
 Update-StandaloneSource (Join-Path $renderer 'shards\main-window-ui\store.ts') 'sidebarCollapsed: true,' 'sidebarCollapsed: false,'
 Update-StandaloneSource $sidebar "import AkariLogo from '@renderer-shared/assets/icon/AkariLogo.vue'" @'
-import leagueLogo from '@renderer-shared/assets/ico/league.ico?url'
+import toolboxLogo from '@renderer-shared/assets/logo/hkslgt-toolbox.svg'
 import {
   Home24Regular as HomeIcon, Search24Regular, Cursor24Regular,
   Window24Regular, Briefcase24Regular, DataHistogram24Regular, Flash24Regular, Games24Regular
 } from '@vicons/fluent'
 import { useMainWindowAppContext } from '@main-window/context'
 '@
-Update-StandaloneSource $sidebar '<AkariLogo />' '<img :src="leagueLogo" class="league-sidebar-mark" width="26" height="26" alt="" />'
+Update-StandaloneSource $sidebar '<AkariLogo />' '<img :src="toolboxLogo" class="league-sidebar-mark" width="40" height="40" alt="" />'
 Update-StandaloneSource $sidebar "{{ t('appName', { ns: 'common' }) }}" "<strong>HKsLGT</strong><small>{{ english ? 'League Toolbox' : '英雄联盟工具箱' }}</small>"
 Update-StandaloneSource $sidebar 'const as = useAppCommonStore()' @'
 const as = useAppCommonStore()
@@ -282,8 +282,8 @@ $oldStartupMark = @'
       <AkariLogo />
     </NIcon>
 '@
-Update-StandaloneSource $startup $oldStartupMark '<img :src="leagueIco" class="mb-4 size-16 object-contain" width="64" height="64" alt="" />'
-Update-StandaloneSource $startup "import AkariLogo from '@renderer-shared/assets/icon/AkariLogo.vue'" ''
+Update-StandaloneSource $startup $oldStartupMark '<img :src="toolboxLogo" class="mb-4 size-16 object-contain" width="64" height="64" alt="" />'
+Update-StandaloneSource $startup "import AkariLogo from '@renderer-shared/assets/icon/AkariLogo.vue'" "import toolboxLogo from '@renderer-shared/assets/logo/hkslgt-toolbox.svg'"
 Update-StandaloneSource $startup "{{ t('appName', { ns: 'common' }) }}" "{{ as.settings.locale.startsWith('en') ? 'League Toolbox' : '英雄联盟工具箱' }}"
 
 $startupSource = [IO.File]::ReadAllText((Join-Path $SourceRoot $startup))
@@ -295,6 +295,7 @@ if (!$startupLaunchers.Success -or !$startupLaunchActions.Success) {
 Update-StandaloneSource $startup $startupLaunchers.Value ''
 Update-StandaloneSource $startup $startupLaunchActions.Value ''
 foreach ($line in @(
+  "import leagueIco from '@renderer-shared/assets/ico/league.ico'",
   "import riotClient from '@renderer-shared/assets/ico/riotclient.ico'",
   "import weGameIco from '@renderer-shared/assets/ico/wegame.ico'",
   "import { ClientInstallationRenderer } from '@renderer-shared/shards/client-installation'",
@@ -308,6 +309,9 @@ foreach ($line in @(
 Update-StandaloneSource $startup "import { NEllipsis, NIcon, NScrollbar, NSpin, useMessage } from 'naive-ui'" "import { NIcon, NScrollbar, NSpin } from 'naive-ui'"
 
 $about = Join-Path $renderer 'components\settings-modal\AboutPane.vue'
+Update-StandaloneSource $about 'alt="Logo of MaxGameStudio"' 'alt="HKsLGT"'
+Update-StandaloneSource $about '<LeagueAkariSpan bold @click="handleClickEasterEgg" />' '<LeagueAkariSpan bold text="HKsLGT" @click="handleClickEasterEgg" />'
+Update-StandaloneSource $about '<LeagueAkariSpan bold />' '<LeagueAkariSpan bold text="HKsLGT" />'
 Update-StandaloneSource $about '<div class="flex justify-center">' @'
 <p class="text-xs leading-normal">
           HKsLGT 未获 Riot Games 背书。英雄插画及游戏素材归 Riot Games 所有。<br />

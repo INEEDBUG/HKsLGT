@@ -102,6 +102,10 @@ fn champ_select_opens_real_windows() {
         .on_window_event(handle_window_event)
         .build(tauri::generate_context!())
         .expect("start real Wry runtime");
+    app.manage(super::notice::LeagueNotices::new(
+        &app.package_info().version.to_string(),
+        None,
+    ));
 
     let (send, receive) = std::sync::mpsc::sync_channel(1);
     let mut send = Some(send);

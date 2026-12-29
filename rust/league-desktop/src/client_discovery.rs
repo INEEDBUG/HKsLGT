@@ -48,6 +48,7 @@ use windows_sys::Win32::{
 
 const CLIENT_PROCESS: &str = "LeagueClient.exe";
 const UI_PROCESS: &str = "LeagueClientUx.exe";
+const GAME_PROCESS: &str = "League of Legends.exe";
 const LOCKFILE_LIMIT: u64 = 4096;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -108,7 +109,7 @@ impl LocalClient {
         let session = session_id(std::process::id()).ok_or_else(|| {
             io::Error::new(io::ErrorKind::PermissionDenied, "无法验证 Windows 会话。")
         })?;
-        let (_, ui_pids) = client_process_ids()?;
+        let ui_pids = league_process_ids()?.ux;
         let install_directory: Vec<_> = self.install_directory.as_os_str().encode_wide().collect();
         let mut matches = Vec::new();
         for pid in ui_pids {
@@ -238,17 +239,19 @@ fn collect_game_executable_candidates(install_directory: &Path) -> io::Result<Ve
 
 pub(crate) fn discover_clients() -> io::Result<Vec<LocalClient>> {
     let session = session_id(std::process::id()).ok_or_else(io::Error::last_os_error)?;
-    let (candidates, ui_pids) = client_process_ids()?;
-    if candidates.is_empty() {
+    let processes = league_process_ids()?;
+    if processes.clients.is_empty() {
         return Ok(Vec::new());
     }
     let listeners = ipv4_listeners()?;
-    let ui_pids: Vec<_> = ui_pids
+    let ui_pids: Vec<_> = processes
+        .ux
         .into_iter()
         .filter(|&pid| session_id(pid) == Some(session))
         .collect();
     let mut clients = Vec::new();
-    for pid in candidates
+    for pid in processes
+        .clients
         .into_iter()
         .filter(|&pid| session_id(pid) == Some(session))
     {
@@ -264,7 +267,54 @@ pub(crate) fn session_id(pid: u32) -> Option<u32> {
     (unsafe { ProcessIdToSessionId(pid, &mut session) } != 0).then_some(session)
 }
 
-fn client_process_ids() -> io::Result<(Vec<u32>, Vec<u32>)> {
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum UpdateProcessState {
+    NoClient,
+    Client { pid: u32, ux_pid: Option<u32> },
+}
+
+pub(crate) fn update_process_state() -> Option<UpdateProcessState> {
+    let session = session_id(std::process::id())?;
+    league_process_ids().ok()?.for_update(session, session_id)
+}
+
+#[derive(Default)]
+struct LeagueProcessIds {
+    clients: Vec<u32>,
+    ux: Vec<u32>,
+    games: Vec<u32>,
+}
+
+impl LeagueProcessIds {
+    fn for_update(
+        self,
+        session: u32,
+        get_session: impl Fn(u32) -> Option<u32>,
+    ) -> Option<UpdateProcessState> {
+        let in_session = |pids: Vec<u32>| -> Option<Vec<u32>> {
+            let mut local = Vec::new();
+            for pid in pids {
+                if get_session(pid)? == session {
+                    local.push(pid);
+                }
+            }
+            Some(local)
+        };
+        let clients = in_session(self.clients)?;
+        let ux = in_session(self.ux)?;
+        let games = in_session(self.games)?;
+        match (clients.as_slice(), ux.as_slice(), games.as_slice()) {
+            ([], [], []) => Some(UpdateProcessState::NoClient),
+            ([pid], [] | [_], []) => Some(UpdateProcessState::Client {
+                pid: *pid,
+                ux_pid: ux.first().copied(),
+            }),
+            _ => None,
+        }
+    }
+}
+
+fn league_process_ids() -> io::Result<LeagueProcessIds> {
     let handle = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if handle == INVALID_HANDLE_VALUE {
         return Err(io::Error::last_os_error());
@@ -275,8 +325,7 @@ fn client_process_ids() -> io::Result<(Vec<u32>, Vec<u32>)> {
         ..Default::default()
     };
     let mut available = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut process) } != 0;
-    let mut pids = Vec::new();
-    let mut ui_pids = Vec::new();
+    let mut pids = LeagueProcessIds::default();
     while available {
         let end = process
             .szExeFile
@@ -285,9 +334,11 @@ fn client_process_ids() -> io::Result<(Vec<u32>, Vec<u32>)> {
             .unwrap_or(process.szExeFile.len());
         let executable = &process.szExeFile[..end];
         if process_name_matches(executable, CLIENT_PROCESS) {
-            pids.push(process.th32ProcessID);
+            pids.clients.push(process.th32ProcessID);
         } else if process_name_matches(executable, UI_PROCESS) {
-            ui_pids.push(process.th32ProcessID);
+            pids.ux.push(process.th32ProcessID);
+        } else if process_name_matches(executable, GAME_PROCESS) {
+            pids.games.push(process.th32ProcessID);
         }
         available = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut process) } != 0;
     }
@@ -295,7 +346,7 @@ fn client_process_ids() -> io::Result<(Vec<u32>, Vec<u32>)> {
     if error.raw_os_error() != Some(ERROR_NO_MORE_FILES as i32) {
         return Err(error);
     }
-    Ok((pids, ui_pids))
+    Ok(pids)
 }
 
 #[cfg(test)]
@@ -612,6 +663,48 @@ fn ipv4_listeners() -> io::Result<Vec<MIB_TCPROW_OWNER_PID>> {
 mod tests {
     use super::*;
     use std::net::{Ipv4Addr, TcpListener};
+
+    #[test]
+    fn update_processes_require_a_known_idle_candidate_in_this_session() {
+        let classify = |clients: &[u32], ux: &[u32], games: &[u32]| {
+            LeagueProcessIds {
+                clients: clients.to_vec(),
+                ux: ux.to_vec(),
+                games: games.to_vec(),
+            }
+            .for_update(1, |pid| match pid {
+                9 => Some(2),
+                10 => None,
+                _ => Some(1),
+            })
+        };
+
+        assert_eq!(
+            classify(&[9], &[9], &[9]),
+            Some(UpdateProcessState::NoClient)
+        );
+        assert_eq!(
+            classify(&[2], &[3], &[]),
+            Some(UpdateProcessState::Client {
+                pid: 2,
+                ux_pid: Some(3),
+            })
+        );
+        assert_eq!(
+            classify(&[2], &[], &[]),
+            Some(UpdateProcessState::Client {
+                pid: 2,
+                ux_pid: None,
+            })
+        );
+        assert_eq!(classify(&[2], &[3], &[4]), None);
+        assert_eq!(classify(&[], &[], &[4]), None);
+        assert_eq!(classify(&[], &[3], &[]), None);
+        assert_eq!(classify(&[2, 3], &[], &[]), None);
+        assert_eq!(classify(&[2], &[3, 4], &[]), None);
+        assert_eq!(classify(&[2], &[3], &[10]), None);
+        assert_eq!(classify(&[10], &[], &[]), None);
+    }
 
     #[test]
     fn rejects_a_second_owner_on_the_same_loopback_port() {

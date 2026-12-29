@@ -179,7 +179,7 @@
 .app-frame .app-sidebar .app-sidebar__head { padding-block: clamp(10px,2.6vh,28px); gap: 9px; flex: none; }
 .app-frame .app-sidebar .app-sidebar__logo-icon {
   display: grid; place-items: center;
-  width: 39px; height: 39px; background: #111e32; border-radius: 10px; filter: none;
+  width: 40px; height: 40px; filter: none;
 }
 .app-frame .app-sidebar .app-sidebar__logo-text { font-family: inherit; color: inherit; }
 .app-sidebar__logo-text strong { display: block; font-size: 19px; font-weight: 750; }

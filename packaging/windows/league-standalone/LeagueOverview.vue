@@ -66,11 +66,22 @@
           </div>
         </section>
         <section class="overview-panel">
-          <div class="panel-head">
-            <h2>{{ english ? 'Recent matches' : '最近战绩' }}</h2>
-            <button @click="openHistory">{{ english ? 'See all' : '查看全部' }}<Glyph name="right" /></button>
-          </div>
-          <LeagueRecentMatches :english="english" @open="openHistory" />
+          <LeagueRecentMatches :english="english">
+            <template #header="{ options, current, changeMode }">
+              <div class="panel-head match-head">
+                <h2>{{ english ? 'Recent matches' : '最近战绩' }}</h2>
+                <NDropdown v-if="options[0].count || current.key !== 'all'" trigger="click" placement="bottom-start"
+                  :value="current.key" :options="options" @select="changeMode">
+                  <button type="button" class="match-filter" aria-haspopup="menu"
+                    :aria-label="(english ? 'Filter last 20 games, ' : '筛选最近 20 场，') + current.label"
+                    :title="english ? 'Verified games in the last 20 · Showing up to 4' : '最近 20 场中可确认的场数，最多展示 4 场'">
+                    {{ current.short }}<Glyph name="down" />
+                  </button>
+                </NDropdown>
+                <button class="all-history" @click="openHistory">{{ english ? 'See all' : '查看全部' }}<Glyph name="right" /></button>
+              </div>
+            </template>
+          </LeagueRecentMatches>
         </section>
       </div>
       <footer>
@@ -111,7 +122,7 @@ import { useClientInstallationStore } from '@renderer-shared/shards/client-insta
 import { useLeagueClientStore } from '@renderer-shared/shards/league-client/store'
 import { WindowManagerRenderer } from '@renderer-shared/shards/window-manager'
 import { useAuxWindowStore } from '@renderer-shared/shards/window-manager/store'
-import { NButton, NScrollbar, NSwitch, useMessage } from 'naive-ui'
+import { NButton, NDropdown, NScrollbar, NSwitch, useMessage } from 'naive-ui'
 import { computed, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
@@ -299,7 +310,8 @@ async function changeSetting(setting: (typeof quickSettings.value)[number], valu
   --hk-row: clamp(56px, 8.2vh, 84px);
 }
 h1,h2,p { margin: 0; }
-header, .hero-actions, .client-status, .popover-tools, .lineup, .quick-row, .panel-head, footer, .launcher-list {
+.popover-tools { display: grid; grid-template-columns: auto auto; gap: 10px; }
+header, .hero-actions, .client-status, .lineup, .quick-row, .panel-head, footer, .launcher-list {
   display: flex; align-items: center; gap: 12px;
 }
 header { min-height: 52px; gap: 10px; }
@@ -359,6 +371,12 @@ button.primary:hover { filter: brightness(1.08); }
 .panel-head button { gap: 1px; font-size: 13px; color: var(--hk-action); }
 .panel-head button :deep(svg) { width: 14px; }
 .panel-head button:hover, footer button:hover { background: var(--hk-tint); }
+.match-head { gap: 6px; flex-wrap: wrap; }
+.match-head .match-filter {
+  padding: 4px 7px; gap: 4px; font-size: 12px; color: var(--hk-ink); background: var(--hk-veil);
+  box-shadow: inset 0 0 0 1px var(--hk-line); font-variant-numeric: tabular-nums;
+}
+.match-head .all-history { margin-left: auto; }
 .quick-row { min-height: var(--hk-row); position: relative; }
 .quick-row + .quick-row::before { content: ''; position: absolute; top: 0; left: 48px; right: 0; height: 1px; background: var(--hk-line); }
 .tile { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 11px; flex: none; color: white; box-shadow: inset 0 1px 1px #fffa; }

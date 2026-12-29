@@ -41,6 +41,9 @@ mod companion_window_smoke;
 #[path = "updater.rs"]
 mod updater;
 
+#[path = "notice.rs"]
+mod notice;
+
 use aux_window::AuxWindow;
 use bootstrap::{AUTO_SELECT, AUX_WINDOW, OPGG_WINDOW};
 
@@ -263,10 +266,18 @@ async fn set_game_shortcut(app: &AppHandle, key: String, value: Value) -> Result
 
 async fn update_call(
     window: &WebviewWindow,
+    client: &ClientRuntime,
     method: &str,
     args: &[Value],
 ) -> Result<Value, String> {
     let updater = window.state::<updater::LeagueUpdater>();
+    let download_directory = || {
+        window
+            .app_handle()
+            .path()
+            .download_dir()
+            .map_err(|_| "无法访问系统下载目录。".to_owned())
+    };
     match (method, args) {
         ("check", []) => {
             let installed = window.app_handle().package_info().version.to_string();
@@ -276,25 +287,35 @@ async fn update_call(
                 .map_err(|error| error.to_string())?;
             Ok(json!(check))
         }
-        ("openDownload", [Value::String(version)])
-        | ("installUpdate", [Value::String(version), Value::Bool(_)]) => {
-            let directory = window
-                .app_handle()
-                .path()
-                .download_dir()
-                .map_err(|_| "无法访问系统下载目录。".to_owned())?;
-            if let [_, Value::Bool(cleanup)] = args {
+        (
+            method @ ("installUpdate" | "installAutomaticUpdate"),
+            [Value::String(version), Value::Bool(cleanup)],
+        ) => {
+            let directory = download_directory()?;
+            let outcome = if method == "installAutomaticUpdate" {
+                updater
+                    .install_automatic(version, &directory, *cleanup, client)
+                    .await
+                    .map_err(|error| error.to_string())?
+            } else {
                 updater
                     .install(version, &directory, *cleanup)
                     .await
                     .map_err(|error| error.to_string())?;
-                // The validated installer holds a wait handle for this process. Exit through
-                // Tauri, including the tray and auxiliary windows, before it replaces files.
-                window.app_handle().exit(0);
-                return Ok(Value::Null);
-            }
+                updater::InstallOutcome::Started
+            };
+            Ok(finish_update(outcome, || window.app_handle().exit(0)))
+        }
+        ("prepareUpdate", [Value::String(version)]) => {
+            updater
+                .prepare(version, &download_directory()?)
+                .await
+                .map_err(|error| error.to_string())?;
+            Ok(Value::Null)
+        }
+        ("openDownload", [Value::String(version)]) => {
             let path = updater
-                .download(version, &directory)
+                .download(version, &download_directory()?)
                 .await
                 .map_err(|error| error.to_string())?;
             window
@@ -304,6 +325,18 @@ async fn update_call(
             Ok(Value::Null)
         }
         _ => Err("无效的 League 更新操作。".into()),
+    }
+}
+
+fn finish_update(outcome: updater::InstallOutcome, exit: impl FnOnce()) -> Value {
+    match outcome {
+        updater::InstallOutcome::Started => {
+            // The validated installer waits for this process to exit before replacing files.
+            exit();
+            Value::Null
+        }
+        updater::InstallOutcome::Deferred => json!({ "deferred": true }),
+        updater::InstallOutcome::Interrupted => json!({ "interrupted": true }),
     }
 }
 
@@ -495,11 +528,18 @@ async fn league_call(
     if !LOCAL_WINDOWS.contains(&window.label()) {
         return Err("此窗口无法调用工具箱。".into());
     }
+    if namespace == notice::NAMESPACE {
+        let notices = window.app_handle().state::<notice::LeagueNotices>();
+        let snapshot = notices.call(window.label(), &method, &args).await?;
+        return Ok(json!({"success":true,"data":snapshot}));
+    }
     if namespace == updater::NAMESPACE {
         if window.label() != "main" {
             return Err("只能从主窗检查 League 更新。".into());
         }
-        return Ok(response(update_call(&window, &method, &args).await));
+        return Ok(response(
+            update_call(&window, &client, &method, &args).await,
+        ));
     }
     if namespace == crate::lcu::aux_activity::NAMESPACE {
         if window.label() != "aux" {
@@ -1031,6 +1071,13 @@ pub(crate) fn run() -> tauri::Result<()> {
             app.manage(OpggWindow::new(opgg_preferences));
             app.manage(SettingsRevision::default());
             app.manage(updater::LeagueUpdater::default());
+            app.manage(notice::LeagueNotices::new(
+                &app.package_info().version.to_string(),
+                app.path()
+                    .app_local_data_dir()
+                    .ok()
+                    .map(|path| path.join("notices")),
+            ));
             let show = MenuItem::with_id(app, "show", "显示工具箱", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出工具箱", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show, &quit])?;

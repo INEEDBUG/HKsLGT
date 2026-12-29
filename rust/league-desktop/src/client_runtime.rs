@@ -2,7 +2,9 @@
 
 use crate::{
     aram_automation::{AramOptions, AramSchedule, ScheduledStep, SelectionScope},
-    client_discovery::{discover_clients, ClientInstance, LocalClient},
+    client_discovery::{
+        discover_clients, update_process_state, ClientInstance, LocalClient, UpdateProcessState,
+    },
     desktop::{
         aux_window::{AuxObservation, AuxStage, AuxWindow},
         emit,
@@ -1161,6 +1163,43 @@ impl ClientRuntime {
         let active = state.snapshot.active.as_ref()?;
         let client = state.art_client.as_ref()?;
         (client.instance == active.instance && client.alive()).then(|| Arc::clone(client))
+    }
+
+    pub(crate) async fn automatic_update_idle(&self) -> bool {
+        let (pid, ux_pid) = match read_update_processes().await {
+            Some(UpdateProcessState::NoClient) => return true,
+            Some(UpdateProcessState::Client { pid, ux_pid }) => (pid, ux_pid),
+            None => return false,
+        };
+        let Some(client) = self
+            .selected_client()
+            .filter(|client| client.instance.pid == pid)
+        else {
+            return false;
+        };
+        if let Some(ux_pid) = ux_pid {
+            if !client
+                .verified_ux_process()
+                .is_ok_and(|ux| ux.pid == ux_pid)
+            {
+                return false;
+            }
+        }
+        let Ok(target) = client.target() else {
+            return false;
+        };
+        let phase =
+            tokio::time::timeout(Duration::from_secs(2), self.transport.read_phase(&target))
+                .await
+                .unwrap_or(Err(LcuError::Timeout));
+        if !update_phase_is_idle(phase) {
+            return false;
+        }
+        // A second process scan catches a client or game starting during the phase read.
+        read_update_processes().await == Some(UpdateProcessState::Client { pid, ux_pid })
+            && self
+                .selected_client()
+                .is_some_and(|selected| selected.instance == client.instance)
     }
 
     fn aux_snapshot(&self) -> Result<(Arc<LocalClient>, u64, AuxView), String> {
@@ -2819,6 +2858,49 @@ pub(crate) fn reconcile_companions(app: &AppHandle) {
     let _ = app
         .state::<ResgWindow>()
         .reconcile(app, ResgAction::Synchronize);
+}
+
+async fn read_update_processes() -> Option<UpdateProcessState> {
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        tauri::async_runtime::spawn_blocking(update_process_state),
+    )
+    .await
+    .ok()?
+    .ok()?
+}
+
+fn update_phase_is_idle(phase: Result<Option<String>, LcuError>) -> bool {
+    matches!(phase, Ok(Some(phase)) if matches!(phase.as_str(), "None" | "Lobby"))
+}
+
+#[cfg(test)]
+#[test]
+fn update_only_allows_a_fresh_explicit_idle_phase() {
+    for allowed in ["None", "Lobby"] {
+        assert!(update_phase_is_idle(Ok(Some(allowed.to_owned()))));
+    }
+    for denied in [
+        "",
+        "lobby",
+        "Matchmaking",
+        "ReadyCheck",
+        "ChampSelect",
+        "GameStart",
+        "InProgress",
+        "Reconnect",
+        "WatchInProgress",
+        "WaitingForStats",
+        "PreEndOfGame",
+        "EndOfGame",
+        "TerminatedInError",
+        "FuturePhase",
+    ] {
+        assert!(!update_phase_is_idle(Ok(Some(denied.to_owned()))));
+    }
+    assert!(!update_phase_is_idle(Ok(None)));
+    assert!(!update_phase_is_idle(Err(LcuError::Timeout)));
+    assert!(!update_phase_is_idle(Err(LcuError::AuthenticationRejected)));
 }
 
 pub(crate) async fn monitor(app: AppHandle) {
