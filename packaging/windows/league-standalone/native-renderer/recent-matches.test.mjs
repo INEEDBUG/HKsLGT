@@ -33,7 +33,7 @@ function mount() {
       notify()
     }
   }
-  const setup = new Function(...Object.keys(bindings), script + '\nreturn { status, statusText, matches, selectedId, selected, retry, filter, changeMode, modeOptions, buildText, turnPage }')
+  const setup = new Function(...Object.keys(bindings), script + '\nreturn { status, statusText, matches, selectedId, selected, retry, filter, changeMode, modeOptions, buildGroups, turnPage }')
   return { ...setup(...Object.values(bindings)), notify, client, requests }
 }
 
@@ -122,15 +122,29 @@ test('equipped items and Mayhem augments use only self slots, current catalog na
   assert.deepEqual(normal.augmentIds, [])
   assert.deepEqual(mayhem.augmentIds, [1133, 42, 2200])
   assert.deepEqual(mayhem.itemIds, [1001, 1001, 3340])
-  assert.equal(view.buildText(mayhem.augmentIds, 'augments'), '#1133 · #42 · #2200')
+  view.selectedId.value = mayhem.gameId
+  const labels = group => group.entries.map(entry => entry.name)
+  assert.deepEqual(labels(view.buildGroups.value[0]), ['#1133', '#42', '#2200'])
+  const aug = '/lol-game-data/assets/ASSETS/Maps/Particles/Kiwi/MagicMissile_small.png'
+  const boot = '/lol-game-data/assets/ASSETS/Items/Icons2D/1001.png'
   view.client.gameData.augments = {
-    1133: { id: 1133, nameTRA: '魔法飞弹' }, 42: { id: 42, nameTRA: 'Arena only' },
-    2200: { id: 1133, nameTRA: 'Wrong ID' }
+    1133: { id: 1133, nameTRA: '魔法飞弹', augmentSmallIconPath: aug },
+    42: { id: 42, nameTRA: 'Arena only', augmentSmallIconPath: aug },
+    2200: { id: 1133, nameTRA: 'Wrong ID', augmentSmallIconPath: aug }
   }
-  view.client.gameData.items = { 1001: { id: 1001, name: '鞋子' } }
-  assert.equal(view.buildText(mayhem.augmentIds, 'augments'), '魔法飞弹 · #42 · #2200')
-  assert.equal(view.buildText(mayhem.itemIds, 'items'), '鞋子 · 鞋子 · #3340')
-  assert.match(view.buildText([], 'items'), /未提供/)
+  view.client.gameData.items = { 1001: { id: 1001, name: '鞋子', iconPath: boot } }
+  const [augments, items] = view.buildGroups.value
+  assert.deepEqual(labels(augments), ['魔法飞弹', '#42', '#2200'])
+  assert.deepEqual(labels(items), ['鞋子', '鞋子', '#3340'])
+  assert.deepEqual(augments.entries.map(e => e.icon), [aug, undefined, undefined])
+  assert.deepEqual(items.entries.map(e => e.icon), [boot, boot, undefined])
+  view.client.gameData.items[1001].iconPath = 'https://example.invalid/untrusted'
+  assert.equal(view.buildGroups.value[1].entries[0].icon, undefined)
+  view.selectedId.value = normal.gameId
+  assert.deepEqual(view.buildGroups.value.map(g => g.kind), ['items'])
+  view.selectedId.value = empty.gameId
+  assert.ok(view.buildGroups.value.every(group => group.entries.length === 0))
+  assert.match(source, /v-else.*客户端未提供/)
   assert.equal(view.requests.length, 1)
 })
 

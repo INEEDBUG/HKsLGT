@@ -19,6 +19,7 @@ use std::{
 
 pub(super) struct Scene {
     pub phase: &'static str,
+    pub live_game_data: Option<Value>,
     pub response: &'static str,
     pub champion: u32,
     pub bench: u32,
@@ -63,6 +64,7 @@ impl MiniClient {
         let port = listener.local_addr().unwrap().port();
         let scene = Arc::new(Mutex::new(Scene {
             phase: "Lobby",
+            live_game_data: None,
             response: "None",
             champion: 22,
             bench: 103,
@@ -295,6 +297,9 @@ impl Scene {
             }
             "/lol-gameflow/v1/gameflow-phase" => json!(self.phase),
             "/lol-gameflow/v1/session" => {
+                if let Some(game) = &self.live_game_data {
+                    return Some(json!({"phase":self.phase,"gameData":game}));
+                }
                 json!({"phase":self.phase,"gameData":{"gameId":0,"isCustomGame":false,"queue":{"id":450,"name":"ARAM","gameMode":"ARAM","type":"ARAM"}},"map":{"name":"Howling Abyss","gameMode":"ARAM","assets":{"game-select-icon-hover":"/lol-game-data/assets/content/src/LeagueClient/GameModeAssets/ARAM/img/game-select-icon-hover.png"}}})
             }
             "/lol-lobby/v2/lobby" => {
@@ -340,7 +345,9 @@ impl Scene {
                 json!([{"id":22,"freeToPlay":true,"owned":true},{"id":103,"freeToPlay":true,"owned":true}])
             }
             "/lol-game-data/assets/v1/champion-summary.json" => {
-                json!([{"id":22,"alias":"Ashe","name":"Ashe"},{"id":103,"alias":"Ahri","name":"Ahri"},{"id":55,"alias":"Katarina","name":"Katarina"}])
+                json!([{"id":22,"alias":"Ashe","name":"Ashe","roles":["marksman"]},
+                       {"id":103,"alias":"Ahri","name":"Ahri","roles":["mage","assassin"]},
+                       {"id":55,"alias":"Katarina","name":"Katarina","roles":["assassin"]}])
             }
             "/lol-game-data/assets/v1/queues.json" => json!([{"id":450,"name":"ARAM"}]),
             "/lol-game-data/assets/v1/summoner-spells.json" => fixture_spells(),

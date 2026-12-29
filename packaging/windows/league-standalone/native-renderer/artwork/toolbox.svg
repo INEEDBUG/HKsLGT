@@ -1,26 +1,22 @@
 <!-- Adapted from Lucide 0.460.0 swords.svg; see LUCIDE-LICENSE.txt. -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 112 112" xmlns:xlink="http://www.w3.org/1999/xlink">
   <defs>
-    <linearGradient id="glass" x1="0" y1="0" x2=".85" y2="1">
-      <stop stop-color="#96bbef" stop-opacity=".75"/>
-      <stop offset=".38" stop-color="#345287" stop-opacity=".88"/>
-      <stop offset=".68" stop-color="#1c3766" stop-opacity=".91"/>
-      <stop offset="1" stop-color="#607bca" stop-opacity=".81"/>
+    <linearGradient id="glass" x1=".0471" y1="-.0396" x2=".9529" y2="1.0396">
+      <stop stop-color="#6aadd9"/>
+      <stop offset=".4" stop-color="#193562"/>
+      <stop offset=".72" stop-color="#102647"/>
+      <stop offset="1" stop-color="#375f99"/>
     </linearGradient>
-    <radialGradient id="light" cx=".13" cy="1" r=".72">
-      <stop stop-color="#54cbff" stop-opacity=".68"/>
-      <stop offset="1" stop-color="#4176d8" stop-opacity="0"/>
+    <radialGradient id="light" cx="0" cy="0" r="1"
+      gradientTransform="translate(.24 1.05) scale(1.0748 1.4849)">
+      <stop stop-color="#288ebc"/>
+      <stop offset=".65" stop-color="#288ebc" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="rim" x1=".2" y1="0" x2=".72" y2="1">
-      <stop stop-color="#fff"/>
-      <stop offset=".36" stop-color="#c5e3ff" stop-opacity=".42"/>
-      <stop offset=".63" stop-color="#b3dcff" stop-opacity=".16"/>
-      <stop offset="1" stop-color="#dcf4ff" stop-opacity=".9"/>
+    <linearGradient id="rim" x1="0" y1="0" x2=".3" y2="1">
+      <stop stop-color="#c2f6ff"/>
+      <stop offset=".3" stop-color="#a5d9ff" stop-opacity=".7"/>
+      <stop offset="1" stop-color="#a5d9ff" stop-opacity=".48"/>
     </linearGradient>
-    <radialGradient id="gleam" cx=".23" cy=".16" r=".72">
-      <stop stop-color="#eef8ff" stop-opacity=".65"/>
-      <stop offset="1" stop-color="#eef8ff" stop-opacity="0"/>
-    </radialGradient>
     <linearGradient id="gold" x1="0" y1=".1" x2=".48" y2="1">
       <stop stop-color="#fff9df"/>
       <stop offset=".44" stop-color="#ffdf93"/>
@@ -42,10 +38,10 @@
   </defs>
   <use xlink:href="#tile" fill="url(#glass)"/>
   <use xlink:href="#tile" fill="url(#light)"/>
-  <rect x="3.5" y="3.5" width="105" height="105" rx="31.5" fill="none" stroke="url(#rim)" stroke-width="3"/>
-  <path d="M9 44V35A26 26 0 0 1 35 9H76" fill="none" stroke="url(#gleam)" stroke-width="1.5" stroke-linecap="round"/>
+  <rect x="3.25" y="3.25" width="105.5" height="105.5" rx="31.75"
+    fill="none" stroke="url(#rim)" stroke-width="2.5"/>
   <g transform="translate(14 14) scale(3.5)">
-    <use xlink:href="#swords" y=".52" stroke="#071934" stroke-opacity=".54"/>
+    <use xlink:href="#swords" y=".5" stroke="#112239" stroke-opacity=".7"/>
     <use xlink:href="#swords" stroke="url(#gold)"/>
   </g>
 </svg>

@@ -44,3 +44,32 @@ test('the native installer replaces the stock shortcut calls and preserves their
     readFileSync(join(__dirname, 'native-shell-links.nsh'), 'utf8'),
   )
 })
+
+test('only the native beta uses HKsLGT on the desktop and preserves the stock Start menu', (t) => {
+  const scratch = mkdtempDisposableSync(join(tmpdir(), 'mgs-beta-links-'))
+  t.after(() => scratch.remove())
+  const stock = join(source, 'node_modules', 'app-builder-lib', 'templates', 'nsis')
+  for (const [name, native, version] of [
+    ['stable', true, '1.0.1'], ['beta', true, '1.0.1-beta.5'], ['legacy', false, '1.0.1-beta.5']
+  ]) {
+    const dir = join(scratch.path, name)
+    cpSync(stock, dir, { recursive: true })
+    patchScopeTemplates(dir, native, version)
+    assert.equal(readFileSync(join(dir, 'common.nsh'), 'utf8'), readFileSync(join(stock, 'common.nsh'), 'utf8'))
+    const install = readFileSync(join(dir, 'installSection.nsh'), 'utf8')
+    const uninstall = readFileSync(join(dir, 'uninstaller.nsh'), 'utf8')
+    assert.ok(install.includes('!insertmacro addStartMenuLink $keepShortcuts'))
+    assert.equal(existsSync(join(dir, 'include', 'beta-desktop.nsh')), name === 'beta')
+    if (name === 'beta') {
+      assert.ok(install.includes('!insertmacro LeagueBetaDesktop "$DESKTOP" "$appExe" "$keepShortcuts"'))
+      assert.ok(install.includes('DesktopShortcutName "HKsLGT"'))
+      assert.ok(install.includes('${ifNot} ${isNoDesktopShortcut}'))
+      assert.ok(uninstall.includes('!insertmacro LeagueRemoveDesktop "$DESKTOP" "HKsLGT" "$INSTDIR\\${APP_EXECUTABLE_FILENAME}"'))
+      assert.ok(!uninstall.includes('Delete "$oldDesktopLink"'))
+    } else {
+      assert.ok(install.includes('!insertmacro addDesktopLink $keepShortcuts'))
+      assert.ok(uninstall.includes('Delete "$oldDesktopLink"'))
+      assert.doesNotMatch(install + uninstall, /DesktopShortcutName|LeagueBetaDesktop/)
+    }
+  }
+})

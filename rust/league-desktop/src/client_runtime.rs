@@ -1091,7 +1091,7 @@ impl ClientRuntime {
                 active: Some(ActiveClient {
                     instance,
                     phase: session.phase.clone(),
-                    session: json!(session),
+                    session: session.renderer_view(Some(PLAYER)),
                     post_game_queue: post_game::queue_identity(Some(&session)),
                     summoner: json!({"puuid": PLAYER}),
                     companions,
@@ -2185,7 +2185,7 @@ impl ClientRuntime {
             AuxActivity::Inactive
         };
         let post_game_queue = post_game::queue_identity(session);
-        let gameflow_view = json!(session);
+        let gameflow_view = session.map_or(Value::Null, |game| game.renderer_view(player));
         let use_for_automation = automate && live_selection.is_some() && session.is_some();
         Ok(client.alive().then(|| {
             let client = ActiveClient {

@@ -82,13 +82,14 @@ test('the main window keeps glass and wallpaper independent of the cached overvi
 })
 
 test('the overview announces ready check, reconnect and post-game states instead of reporting idle', () => {
-  const view = readFileSync(new URL('../LeagueOverview.vue', import.meta.url), 'utf8')
-  const phase = view.match(/const phase = computed\(\(\) => \{([\s\S]*?)\n\}\)/)[1]
-  const label = new Function('client', 'english', phase)
+  const phase = readFileSync(new URL('../game-phase.ts', import.meta.url), 'utf8')
+  const label = new Function(stripTypeScriptTypes(phase.replace('export ', '')) + '\nreturn gamePhaseLabel')()
+  assert.equal(label('InProgress', false), '对局进行中')
+  assert.equal(label('InProgress', true), 'In a match')
   for (const state of ['ReadyCheck','Reconnect','PreEndOfGame','WaitingForStats','EndOfGame']) {
     for (const en of [true, false]) {
-      const value = label({isConnected:true,gameflow:{phase:state}}, {value:en})
-      assert.ok(value && value !== 'Ready to use' && value !== '工具箱可用', state)
+      const value = label(state, en)
+      assert.ok(value && value !== label('', en), state)
     }
   }
 })

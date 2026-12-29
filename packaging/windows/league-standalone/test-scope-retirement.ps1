@@ -13,7 +13,15 @@ $oldLink = "old-$symbol.lnk"
 $otherLink = "other-$symbol.lnk"
 $invalidLink = "invalid-$symbol.lnk"
 $fixtureLinks = @('old.lnk', 'other.lnk', $oldLink, $otherLink, $invalidLink)
-New-Item -ItemType Directory -Path $old, $profile -Force | Out-Null
+$desktop = Join-Path $scratch 'desktop'
+$programs = Join-Path $scratch 'programs'
+$menu = Join-Path $programs 'Toolbox'
+$legacyDesktopLink = Join-Path $desktop 'Tools.lnk'
+$legacyMenuLink = Join-Path $menu 'Tools.lnk'
+$betaDesktopLink = Join-Path $desktop 'HKsLGT.lnk'
+$betaMenuLink = Join-Path $menu 'HKsLGT.lnk'
+$unregisteredDesktopLink = Join-Path $desktop 'Other.lnk'
+New-Item -ItemType Directory -Path $old, $profile, $desktop, $menu -Force | Out-Null
 try {
   $exe = Join-Path $old 'MaxGameStudioLeagueToolbox.exe'
   $unknown = Join-Path $old 'keep.txt'
@@ -54,6 +62,32 @@ try {
     throw 'Scope retirement must remove the exact old target and retain other or unreadable links.'
   }
   Write-Host 'Unicode shortcuts read correctly. Only the exact old program link was removed.'
+  $ownedLink = Join-Path $scratch 'old.lnk'
+  foreach ($path in $legacyDesktopLink, $legacyMenuLink, $betaDesktopLink, $betaMenuLink, $unregisteredDesktopLink) {
+    [IO.File]::Copy($ownedLink, $path)
+  }
+  Remove-LeagueUserShortcuts $old $desktop $programs 'Tools' 'Toolbox'
+  if ([IO.File]::Exists($legacyDesktopLink) -or [IO.File]::Exists($legacyMenuLink) -or
+      ![IO.File]::Exists($betaDesktopLink) -or ![IO.File]::Exists($betaMenuLink)) {
+    throw 'Legacy retirement must keep the dedicated Beta name when no Beta desktop value was recorded.'
+  }
+  Remove-LeagueUserShortcuts $old $desktop $programs 'Tools' 'Toolbox' 'Other'
+  if (![IO.File]::Exists($unregisteredDesktopLink)) {
+    throw 'An unrecognized desktop name must not be used as a path, even for a matching target.'
+  }
+  [IO.File]::Copy($ownedLink, $legacyDesktopLink)
+  [IO.File]::Copy($ownedLink, $legacyMenuLink)
+  Remove-LeagueUserShortcuts $old $desktop $programs 'Tools' 'Toolbox' 'HKsLGT'
+  if ([IO.File]::Exists($legacyDesktopLink) -or [IO.File]::Exists($legacyMenuLink) -or
+      [IO.File]::Exists($betaDesktopLink) -or ![IO.File]::Exists($betaMenuLink)) {
+    throw 'Beta retirement must remove both owned desktop names and the legacy Start Menu name.'
+  }
+  [IO.File]::Copy((Join-Path $scratch 'other.lnk'), $betaDesktopLink)
+  Remove-LeagueUserShortcuts $old $desktop $programs 'Tools' 'Toolbox' 'HKsLGT'
+  if ((Get-MgsShortcutTarget $betaDesktopLink) -ne $unknown) {
+    throw 'Beta retirement must preserve a same-named desktop shortcut belonging to another target.'
+  }
+  Write-Host 'Beta retirement honored the registered desktop name and retained independent shortcuts.'
   [IO.File]::WriteAllText($activePointer, $profile, [Text.Encoding]::Unicode)
   [IO.File]::WriteAllText($pendingPointer, $profile, [Text.Encoding]::Unicode)
   $before = @(Get-FileHash -LiteralPath $activePointer, $pendingPointer).Hash
@@ -144,10 +178,14 @@ try {
     $file = Join-Path $scratch $name
     if (Test-Path -LiteralPath $file -PathType Leaf) { Remove-Item -LiteralPath $file }
   }
-  foreach ($file in @($newInventory, $legacyInventory, $obsolete, $collision, $exe, $changed, $unknown, $data, $activePointer, $pendingPointer, (Join-Path $old 'maxgamestudio-runtime-hashes.json'))) {
+  foreach ($file in @(
+    $legacyDesktopLink, $legacyMenuLink, $betaDesktopLink, $betaMenuLink, $unregisteredDesktopLink,
+    $newInventory, $legacyInventory, $obsolete, $collision, $exe, $changed, $unknown, $data,
+    $activePointer, $pendingPointer, (Join-Path $old 'maxgamestudio-runtime-hashes.json')
+  )) {
     if ($file -and (Test-Path -LiteralPath $file -PathType Leaf)) { Remove-Item -LiteralPath $file }
   }
   if ($newExe -and (Test-Path -LiteralPath $newExe)) { Remove-Item -LiteralPath $newExe }
   if ($stage -and (Test-Path -LiteralPath $stage)) { Remove-Item -LiteralPath $stage }
-  foreach ($directory in @($profile, $old, $scratch)) { Remove-Item -LiteralPath $directory }
+  foreach ($directory in @($menu, $programs, $desktop, $profile, $old, $scratch)) { Remove-Item -LiteralPath $directory }
 }

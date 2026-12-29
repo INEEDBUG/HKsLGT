@@ -11,7 +11,7 @@ function patchInstallerTemplate(template) {
   return template.replace(startup, (match) => match.replace('$INSTDIR', () => '$TEMP'))
 }
 
-function patchScopeTemplates(templates, nativeShortcuts = false) {
+function patchScopeTemplates(templates, nativeShortcuts = false, version = '') {
   const section = join(templates, 'installSection.nsh')
   const original = readFileSync(section, 'utf8')
   const crossScopeUninstall = /^\$\{if\} \$installMode == "all"\r?\n  !insertmacro uninstallOldVersion HKEY_CURRENT_USER\r?\n  !insertmacro handleUninstallResult HKEY_CURRENT_USER\r?\n\$\{endIf\}\r?\n/gm
@@ -57,6 +57,7 @@ function patchScopeTemplates(templates, nativeShortcuts = false) {
   patchNativeUninstaller(join(templates, 'uninstaller.nsh'))
   patchExtractionRetries(join(templates, 'include', 'extractAppPackage.nsh'))
   if (nativeShortcuts) patchNativeShellLinks(templates)
+  if (nativeShortcuts && /^\d+\.\d+\.\d+-beta\.\d+$/.test(version)) patchBetaDesktop(templates)
   for (const filename of ['installer.nsi', 'multiUserUi.nsh']) {
     const path = join(templates, filename)
     const text = readFileSync(path, 'utf8')
@@ -78,6 +79,35 @@ function patchScopeTemplates(templates, nativeShortcuts = false) {
     }
     writeFileSync(path, localized, 'utf8')
   }
+}
+
+// Keep SHORTCUT_NAME (including the Start menu and registry) unchanged.
+function patchBetaDesktop(templates) {
+  const header = 'beta-desktop.nsh'
+  cpSync(join(__dirname, header), join(templates, 'include', header))
+  const replace = (filename, pattern, replacement) => {
+    const path = join(templates, filename)
+    const text = readFileSync(path, 'utf8')
+    if ([...text.matchAll(pattern)].length !== 1) throw new Error('Unexpected desktop shortcut block in ' + filename)
+    writeFileSync(path, text.replace(pattern, () => replacement), 'utf8')
+  }
+  replace('installSection.nsh', /^!insertmacro addDesktopLink \$keepShortcuts(?=\r?$)/gm, [
+    '!include "beta-desktop.nsh"',
+    '!ifndef DO_NOT_CREATE_DESKTOP_SHORTCUT',
+    '${ifNot} ${isNoDesktopShortcut}',
+    '  !insertmacro LeagueBetaDesktop "$DESKTOP" "$appExe" "$keepShortcuts"',
+    '  WriteRegStr SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" DesktopShortcutName "HKsLGT"',
+    '${endIf}',
+    '!endif'
+  ].join('\n'))
+  replace('uninstaller.nsh', /^      !insertmacro MgsLeagueUninstShortcut "\$oldDesktopLink"\r?\n      Delete "\$oldDesktopLink"(?=\r?$)/gm, [
+    '      !include "beta-desktop.nsh"',
+    '      !insertmacro LeagueRemoveDesktop "$DESKTOP" "${SHORTCUT_NAME}" "$INSTDIR\\${APP_EXECUTABLE_FILENAME}"',
+    '      ReadRegStr $R1 SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" DesktopShortcutName',
+    '      ${if} $R1 == "HKsLGT"',
+    '        !insertmacro LeagueRemoveDesktop "$DESKTOP" "HKsLGT" "$INSTDIR\\${APP_EXECUTABLE_FILENAME}"',
+    '      ${endIf}'
+  ].join('\n'))
 }
 
 function patchNativeShellLinks(templates) {
@@ -166,7 +196,8 @@ if (require.main === module) {
   const patched = patchInstallerTemplate(readFileSync(join(nsis.nsisTemplatesDir, 'installer.nsi'), 'utf8'))
   cpSync(nsis.nsisTemplatesDir, templates, { recursive: true, force: false, errorOnExist: true })
   writeFileSync(join(templates, 'installer.nsi'), patched, 'utf8')
-  patchScopeTemplates(templates, nativeShortcuts)
+  const version = nativeShortcuts ? JSON.parse(readFileSync(join(scratch, 'package.json'), 'utf8')).version : ''
+  patchScopeTemplates(templates, nativeShortcuts, version)
   nsis.nsisTemplatesDir = templates
   process.argv = [process.argv[0], builder, ...cliArgs]
   require(builder)

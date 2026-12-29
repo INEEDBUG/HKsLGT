@@ -45,9 +45,11 @@
   </div>
 
   <NModal :show="!!selected" preset="card" role="dialog" :aria-label="english ? 'Match details' : '对局详情'"
-    style="width: min(442px, calc(100vw - 32px))" @update:show="closeDetails">
+    style="width: min(502px, calc(100vw - 32px))" @update:show="closeDetails">
     <template #header>
       <div v-if="selected" class="match-heading">
+        <img :src="LeagueClientRenderer.url(championIconUri(selected.championId))" alt=""
+          referrerpolicy="no-referrer" @error="hideAvatar" />
         <span>{{ client.gameData.championName(selected.championId) }}</span>
         <strong :data-outcome="selected.outcome">{{ outcomeText[selected.outcome][english ? 1 : 0] }}</strong>
       </div>
@@ -62,13 +64,16 @@
         <div><dt>{{ english ? 'Damage taken' : '承受伤害' }}</dt><dd>{{ statText(selected.totalDamageTaken) }}</dd></div>
         <div><dt>{{ english ? 'Gold earned' : '获得金币' }}</dt><dd>{{ statText(selected.goldEarned) }}</dd></div>
         <div><dt>{{ english ? 'Minions killed' : '击杀小兵' }}</dt><dd>{{ statText(selected.totalMinionsKilled) }}</dd></div>
-        <div v-if="selected.gameMode === 'KIWI'" class="match-build">
-          <dt>{{ english ? 'Mayhem augments' : '本局强化' }}</dt>
-          <dd>{{ buildText(selected.augmentIds, 'augments') }}</dd>
-        </div>
-        <div class="match-build">
-          <dt>{{ english ? 'Final items' : '最终装备' }}</dt>
-          <dd>{{ buildText(selected.itemIds, 'items') }}</dd>
+        <div v-for="group in buildGroups" :key="group.kind" class="match-build">
+          <dt>{{ group.label }}</dt>
+          <dd v-if="group.entries.length" class="build-grid">
+            <span v-for="(entry, slot) in group.entries" :key="slot" class="build-entry">
+              <LcuImage class="build-icon" :src="entry.icon" alt="" aria-hidden="true"
+                :fallback-kind="group.kind === 'items' ? 'item' : undefined" :fallback-id="entry.id" />
+              {{ entry.name }}
+            </span>
+          </dd>
+          <dd v-else>{{ english ? 'Not provided by the client' : '客户端未提供' }}</dd>
         </div>
       </dl>
       <p v-if="status === 'unavailable'" role="status">{{ statusText }}</p>
@@ -79,6 +84,7 @@
 </template>
 
 <script setup lang="ts">
+import LcuImage from '@renderer-shared/components/LcuImage.vue'
 import { useInstance } from '@renderer-shared/shards'
 import { LeagueClientRenderer } from '@renderer-shared/shards/league-client'
 import { championIconUri } from '@renderer-shared/shards/league-client/game-data-assets'
@@ -166,19 +172,29 @@ function statText(value: number | null) {
   return value === null ? '—' : value.toLocaleString(locale.value)
 }
 
-function buildText(ids: number[], kind: 'items' | 'augments') {
-  if (!ids.length) return props.english ? 'Not provided by the client' : '客户端未提供'
+function buildEntries(ids: number[], kind: 'items' | 'augments') {
   return ids.map(id => {
-    const fallback = '#' + id
-    if (kind === 'items') {
-      const item = client.gameData.items[id]
-      return item?.id === id && item.name?.trim() || fallback
-    }
     // The shared catalog also includes Arena. Follow the pinned history filter's KIWI range.
-    const augment = client.gameData.augments[id]
-    return id >= 1001 && id <= 3000 && augment?.id === id && augment.nameTRA?.trim() || fallback
-  }).join(' · ')
+    const item = kind === 'items' ? client.gameData.items[id] : undefined
+    const augment = kind === 'augments' && id >= 1001 && id <= 3000 ? client.gameData.augments[id] : undefined
+    const name = item?.id === id ? item.name?.trim() : augment?.id === id ? augment.nameTRA?.trim() : ''
+    const icon = item?.id === id ? item.iconPath : augment?.id === id ? augment.augmentSmallIconPath : undefined
+    return { id, name: name || '#' + id, icon: icon?.startsWith('/lol-game-data/assets/') ? icon : undefined }
+  })
 }
+
+const buildGroups = computed(() => {
+  const game = selected.value
+  if (!game) return []
+  const groups = []
+  if (game.gameMode === 'KIWI') {
+    groups.push({ kind: 'augments', label: props.english ? 'Mayhem augments' : '本局强化',
+      entries: buildEntries(game.augmentIds, 'augments') })
+  }
+  groups.push({ kind: 'items', label: props.english ? 'Final items' : '最终装备',
+    entries: buildEntries(game.itemIds, 'items') })
+  return groups
+})
 
 const status = ref<'idle' | 'loading' | 'ready' | 'unavailable'>('idle')
 const statusText = computed(() => {
@@ -348,7 +364,7 @@ function durationText(seconds: number) {
   align-items: center;
   column-gap: var(--match-gap);
   width: 100%;
-  min-height: clamp(56px, var(--hk-row, 66px), 86px);
+  min-height: var(--hk-row, 66px);
   padding: 4px 2px 4px 0;
   border: 0;
   border-radius: 8px;
@@ -375,7 +391,7 @@ function durationText(seconds: number) {
   width: var(--match-avatar-size);
   height: var(--match-avatar-size);
   overflow: hidden;
-  border-radius: 9px;
+  border-radius: 12px;
   background: color-mix(in srgb, var(--hk-ink) 10%, transparent);
 }
 .recent-avatar img { display: block; width: 100%; height: 100%; object-fit: cover; }
@@ -388,6 +404,22 @@ function durationText(seconds: number) {
 .recent-secondary { margin-top: 3px; color: var(--hk-muted); font-size: 12px; line-height: 1.2; }
 .recent-score { font-variant-numeric: tabular-nums; }
 .recent-result { text-align: right; }
+[data-outcome] {
+  display: inline-block;
+  width: fit-content;
+  padding: 2px 9px;
+  margin-left: auto;
+  background: color-mix(in srgb, currentColor 11%, transparent);
+  border-radius: 7px;
+}
+.recent-result [data-outcome] { font-size: 12px; }
+.recent-paging { border-top: 1px solid var(--hk-line); }
+@media (max-width: 1000px) {
+  .recent-matches { --match-avatar-size: 32px; --match-gap: 7px; }
+  .recent-row strong { font-size: 13px; }
+  .recent-paging { gap: 2px; flex-wrap: wrap; }
+  .recent-paging button { padding-inline: 4px; }
+}
 [data-outcome='win'] { color: var(--hk-win); }
 [data-outcome='loss'] { color: var(--hk-loss); }
 .recent-chevron {
@@ -406,7 +438,7 @@ function durationText(seconds: number) {
   color: var(--hk-muted);
   text-align: center;
 }
-.recent-status, .recent-matches.has-pages { min-height: calc(4 * clamp(56px, var(--hk-row, 66px), 86px)); }
+.recent-status, .recent-matches.has-pages { min-height: calc(4 * var(--hk-row, 66px)); }
 .recent-status { flex-direction: column; }
 .recent-notice { padding-block: 5px; font-size: 12px; }
 .recent-paging {
@@ -431,7 +463,8 @@ function durationText(seconds: number) {
 .recent-paging button:disabled { color: var(--hk-muted); opacity: .65; cursor: default; }
 .recent-paging button:enabled:hover { background: var(--hk-tint); }
 .match-heading { display: flex; align-items: center; gap: 12px; }
-.match-heading strong { font-size: 14px; }
+.match-heading strong { margin: 0; font-size: 13px; }
+.match-heading img { width: 44px; height: 44px; border-radius: 13px; }
 .match-details {
   max-height: calc(100vh - 134px);
   overflow-y: auto;
@@ -441,16 +474,28 @@ function durationText(seconds: number) {
 .match-details dl {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 15px;
-  padding-block: 17px;
-  margin-block: 14px;
-  border-block: 1px solid var(--hk-line);
+  gap: 8px;
+  margin-block: 16px;
 }
+.match-details dl > div { padding: 10px 14px; border-radius: 12px; background: var(--hk-hover); }
+.match-details dl > div:first-child { background: var(--hk-tint); }
+.match-details dl > div:first-child dd { color: var(--hk-action); }
+.match-details dl > .match-build { background: transparent; border-top: 1px solid var(--hk-line); border-radius: 0; padding: 10px 0 0; }
 .match-details p, .match-details dt { margin: 0; font-size: 13px; color: var(--hk-muted); }
 .match-details dd { margin: 2px 0 0; font-size: 19px; font-weight: 650; line-height: 1.3; }
 .match-build { grid-column: 1 / -1; }
-.match-build dd { font-size: 15px; line-height: 1.5; overflow-wrap: anywhere; }
-@media (max-height: 600px) {
-  .match-details dl { gap: 10px; padding-block: 12px; margin-block: 10px; }
+.match-build dd { font-size: 13px; font-weight: 540; line-height: 1.4; overflow-wrap: anywhere; }
+.match-build .build-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 7px 14px; margin-top: 8px; }
+.build-entry { display: flex; align-items: center; gap: 8px; }
+.build-icon { width: 29px; height: 29px; border-radius: 8px; flex: none; object-fit: cover; background: var(--hk-hover); }
+.build-icon.lcu-image-placeholder { display: grid; place-items: center; color: var(--hk-muted); }
+.build-icon.lcu-image-placeholder::before { content: '?'; }
+@media (max-height: 720px) {
+  .match-details dl { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-block: 9px; }
+  .match-details dl > div { padding: 6px 9px; }
+  .match-details dd { font-size: 16px; }
+  .match-details .match-build dd { font-size: 13px; }
+  .match-build .build-grid { gap: 4px 12px; margin-top: 4px; }
+  .build-icon { width: 26px; height: 26px; }
 }
 </style>

@@ -194,6 +194,7 @@ async function apply() {
 .art-modes [aria-pressed=true] { background: var(--hk-surface); color: var(--hk-ink); box-shadow: 0 1px 4px #10162626; }
 .art-preview { position: relative; border-radius: 13px; overflow: hidden; height: clamp(88px, 21vh, 182px); }
 .art-preview img, .art-presets img { object-fit: cover; width: 100%; height: 100%; }
+.art-preview img { object-position: center 14%; }
 .art-preview strong { position: absolute; inset: auto 0 0; padding: 23px 12px 8px; color: white; background: linear-gradient(transparent,#030a19cd); }
 .art-presets button { display: flex; align-items: center; justify-content: center; gap: 5px; padding: 4px; flex: 1; background: #8795b614; }
 .art-presets img { width: 26px; height: 26px; border-radius: 6px; }

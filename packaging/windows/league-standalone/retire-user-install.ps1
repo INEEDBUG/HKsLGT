@@ -189,21 +189,32 @@ function Remove-LeagueOwnedShortcut([string]$Root, [string]$Relative, [string]$E
   }
 }
 
-function Retire-LeagueUserInstall([string]$Root, [string]$NewInventory, [string]$Identity, [hashtable]$Prior) {
-  $installKey = "Software\$Identity"
-  $uninstallKey = "Software\Microsoft\Windows\CurrentVersion\Uninstall\$Identity"
-  $name = Read-Value "HKCU:\$installKey" 'ShortcutName'
-  $menu = Read-Value "HKCU:\$installKey" 'MenuDirectory'
+function Remove-LeagueUserShortcuts(
+  [string]$Root, [string]$Desktop, [string]$Programs,
+  [string]$Name, [string]$Menu, [string]$DesktopShortcutName
+) {
+  $expectedExe = Join-Path $Root 'MaxGameStudioLeagueToolbox.exe'
   if ($name -and $name -notmatch '[\\/:*?"<>|]' -and $name -notin '.', '..') {
-    $desktop = [Environment]::GetFolderPath('DesktopDirectory')
-    $programs = [Environment]::GetFolderPath('Programs')
     $menuPath = if ($menu -and $menu -notmatch '[\\/:*?"<>|]' -and $menu -notin '.', '..') {
       "$menu\$name.lnk"
     } else { "$name.lnk" }
-    $expectedExe = Join-Path $Root 'MaxGameStudioLeagueToolbox.exe'
     Remove-LeagueOwnedShortcut $desktop "$name.lnk" $expectedExe
     Remove-LeagueOwnedShortcut $programs $menuPath $expectedExe
   }
+  if ($DesktopShortcutName -ceq 'HKsLGT') {
+    Remove-LeagueOwnedShortcut $desktop 'HKsLGT.lnk' $expectedExe
+  }
+}
+
+function Retire-LeagueUserInstall([string]$Root, [string]$NewInventory, [string]$Identity, [hashtable]$Prior) {
+  $installKey = "Software\$Identity"
+  $uninstallKey = "Software\Microsoft\Windows\CurrentVersion\Uninstall\$Identity"
+  $desktop = [Environment]::GetFolderPath('DesktopDirectory')
+  $programs = [Environment]::GetFolderPath('Programs')
+  $name = Read-Value "HKCU:\$installKey" 'ShortcutName'
+  $menu = Read-Value "HKCU:\$installKey" 'MenuDirectory'
+  $desktopShortcutName = Read-Value "HKCU:\$installKey" 'DesktopShortcutName'
+  Remove-LeagueUserShortcuts $Root $desktop $programs $name $menu $desktopShortcutName
   [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($uninstallKey, $false)
   [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($installKey, $false)
   if ($Prior) {

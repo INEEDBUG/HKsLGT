@@ -1832,8 +1832,39 @@ pub(super) async fn check(app: &AppHandle) {
         .await;
         println!("HKSLGT_NOTICE_OK: signed fixture rendered and marked read");
     }
+    // Exercise the HTTPS sampler, renderer state bridge and role filter on the same page.
+    server.scene.lock().unwrap().phase = "InProgress";
+    runtime.sample_fixture(app, &client).await;
+    assert!(page_bool(&main, r#"(() => {
+        document.querySelector('.menu-item[data-key=ongoing-game]').click()
+        return true
+    })()"#, "open the live team page").await);
+    check_renderer(&main, "!!document.querySelector('.hk-game-status')",
+        "waiting for the initial game session", || {}).await;
+    server.scene.lock().unwrap().live_game_data = Some(json!({
+        "gameId": 82, "queue":{"id":2400,"gameMode":"KIWI"},
+        "teamOne":[{"championId":55}],
+        "teamTwo":[{"championId":22},{"puuid":PLAYER}],
+        "playerChampionSelections":[{"puuid":PLAYER,"championId":103}]
+    }));
+    runtime.sample_fixture(app, &client).await;
+    check_renderer(&main, r#"(() => {
+        const members = document.querySelectorAll('.live-lineup .member')
+        return members.length === 3 && members[1].querySelector('b') &&
+          members[1].textContent.includes('Ahri') && members[2].textContent.includes('Katarina')
+    })()"#, "late lineup with own team first", || {}).await;
+    assert!(page_bool(&main, r#"(() => {
+        document.querySelector('.live-lineup [data-role=assassin]').click()
+        return true
+    })()"#, "filter champions by class").await);
+    check_renderer(&main, "document.querySelectorAll('.live-lineup .member.matched').length === 2",
+        "match both primary and secondary roles", || {}).await;
     server.scene.lock().unwrap().phase = "None";
     runtime.sample_fixture(app, &client).await;
+    check_renderer(&main, "!!document.querySelector('.hk-game-status') && !document.querySelector('.live-lineup')",
+        "clear previous teams even if the client retains the roster", || {}).await;
+    server.scene.lock().unwrap().live_game_data = None;
+    println!("HKSLGT_LINEUP_OK: late session, local side, role comparison and exit");
     reconcile_companions(app);
     set_preference(app, AUX_WINDOW, "enabled", aux_enabled);
     server.scene.lock().unwrap().phase = previous_phase;

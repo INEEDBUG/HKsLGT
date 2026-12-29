@@ -2,6 +2,7 @@
   <main class="league-player-search" :class="{ 'native-page': nativeLookup }">
     <section v-if="nativeSession" class="search-status">
       <h1>{{ english ? 'Player lookup' : '玩家查询' }}</h1>
+      <p class="search-hint">{{ english ? 'Use the full Riot ID to find a player on this server.' : '输入完整 Riot ID，查询当前区服的玩家。' }}</p>
       <form class="native-search" @submit.prevent="lookup">
         <NInput
           v-model:value="query"
@@ -193,20 +194,22 @@ async function openPlayer(puuid: string, sgpServerId: string | null, setCurrent 
   min-height: 0;
   max-width: var(--hk-width);
   margin: 0 auto;
-  padding: 20px var(--hk-gutter) 24px;
+  padding: clamp(26px, 8vh, 80px) var(--hk-gutter) 24px;
 }
 .native-page { overflow-y: auto; }
 .search-status {
-  color: var(--hk-ink);
+  color: var(--hk-ink); padding: clamp(24px,3.5vw,44px);
+  max-width: 740px; margin: 0 auto; text-align: left;
 }
-h1 { margin: 0 0 20px; font-size: 30px; line-height: 1.2; letter-spacing: -.02em; font-weight: 700; }
+h1 { margin: 0; font-size: 26px; line-height: 1.25; letter-spacing: -.02em; font-weight: 700; }
+.search-status .search-hint, .search-status > p[role="status"] { margin-top: 8px; color: var(--hk-muted); }
 p { margin: 0; font-size: 13px; line-height: 1.5; }
-.native-search { display: flex; gap: 12px; align-items: center; }
-.native-search :deep(.n-input) { background: var(--hk-surface); }
-.native-search :deep(.n-button) { min-width: 72px; }
+.native-search { display: flex; gap: 10px; align-items: center; margin-top: 20px; }
+.native-search :deep(.n-input) { background: var(--hk-shelf); --n-height: 42px; --n-placeholder-color: var(--hk-muted); }
+.native-search :deep(.n-button) { min-width: 90px; height: 42px; }
 .search-message, .player-result { margin-top: 12px; }
 .player-result { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 14px; }
-.player-result span { opacity: .72; }
+.player-result span { color: var(--hk-muted); }
 .recent-aram { margin-top: 20px; }
 .recent-aram h2 { margin: 0 0 6px; font-size: 16px; font-weight: 650; }
 .match-list { margin: 0; padding: 0 18px; list-style: none; background: var(--hk-surface); border-radius: var(--hk-corner); }
@@ -221,11 +224,15 @@ p { margin: 0; font-size: 13px; line-height: 1.5; }
 .match-row + .match-row { border-top: 1px solid var(--hk-line); }
 .match-icon { width: 38px; height: 38px; object-fit: cover; border-radius: 10px; }
 .match-champion { display: flex; flex: 1; flex-direction: column; min-width: 110px; }
-.match-champion span, .match-time { opacity: .72; }
+.match-champion span, .match-time { color: var(--hk-muted); }
 .match-outcome { min-width: 44px; }
-.match-outcome[data-outcome="win"] { color: var(--hk-action); }
-.match-outcome[data-outcome="loss"] { color: #c23b40; }
-[data-theme="dark"] .match-outcome[data-outcome="loss"] { color: #ff7873; }
+.match-outcome[data-outcome="win"] { color: var(--hk-win); }
+.match-outcome[data-outcome="loss"] { color: var(--hk-loss); }
 .match-score { min-width: 82px; font-variant-numeric: tabular-nums; }
 .match-time { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0 10px; }
+@media (max-width: 950px) {
+  .native-page { padding: 22px var(--hk-pad); }
+  .search-status { padding: 20px; }
+  .match-list { padding-inline: 10px; }
+}
 </style>

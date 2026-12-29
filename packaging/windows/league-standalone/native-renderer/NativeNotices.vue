@@ -209,20 +209,22 @@ button:focus-visible { outline: 2px solid var(--hk-action); outline-offset: -2px
 .notice-bell:hover :deep(.n-icon), article button:hover { background: var(--hk-tint); }
 .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #ff525f; }
 .notice-bell .dot { position: absolute; top: calc(50% - 9px); right: 6px; box-shadow: 0 0 0 1px var(--hk-shelf); }
+.notice-heading { font-size: 19px; font-weight: 660; }
 .notice-heading, .notice-toolbar, article button { display: flex; align-items: center; gap: 10px; }
 .channel { font-weight: 600; border-radius: 99px; background: var(--hk-tint); color: var(--hk-action); font-size: 12px; padding: 2px 10px; }
 .notice-toolbar { font-size: 12px; color: var(--hk-muted); margin: 0 0 12px; }
 .notice-toolbar span { flex: 1; }
-.notice-toolbar button { color: var(--hk-action); padding: 4px; }
+.notice-toolbar button { color: var(--hk-action); padding: 6px 10px; background: var(--hk-hover); border-radius: 8px; }
 .notice-toolbar button:hover { text-decoration: underline; }
 .notice-toolbar button:disabled { color: inherit; cursor: default; text-decoration: none; }
-.notice-list { overflow: auto; max-height: min(450px, 60vh); border-radius: 16px; background: var(--hk-panel); }
+.notice-list { overflow: auto; max-height: min(450px, 60vh); border-radius: 12px; background: var(--hk-hover); box-shadow: inset 0 0 0 1px var(--hk-line); }
 article + article { border-top: 1px solid var(--hk-line); }
-article button { width: 100%; padding: 14px; text-align: left; }
+article button { width: 100%; padding: 16px; text-align: left; }
+article button[aria-expanded=true] { color: var(--hk-action); }
 article button[aria-expanded=true] :deep(.n-icon) { transform: rotate(180deg); }
 .notice-title { font-weight: 600; flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .notice-title .dot { margin: 0 5px 2px 0; }
-article p { padding: 0 14px 16px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.75; margin: 0; }
+article p { padding: 0 16px 16px; color: var(--hk-muted); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.75; margin: 0; }
 time, small { color: var(--hk-muted); font-size: 12px; }
 small { display: block; padding-top: 8px; }
 .notice-empty { display: grid; justify-items: center; gap: 10px; padding: 36px 0; color: var(--hk-muted); }

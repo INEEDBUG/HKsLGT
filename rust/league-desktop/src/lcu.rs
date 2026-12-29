@@ -152,6 +152,20 @@ struct GameflowMap {
 }
 
 impl GameflowSession {
+    /// The session is sampled again during play. Never pass the private team records
+    /// or join keys to the renderer, even when they appear early in champion select.
+    pub(crate) fn renderer_view(&self, player: Option<&str>) -> Value {
+        let mut view = json!(self);
+        if self.phase == "InProgress" && self.game_mode() != Some("CHERRY") {
+            if let Some(game) = &self.game_data {
+                if let Some(lineup) = game.lineup(player) {
+                    view["lineup"] = lineup;
+                }
+            }
+        }
+        view
+    }
+
     pub(crate) fn aux_game_mode(&self) -> Option<&str> {
         self.game_mode()
             .filter(|mode| !mode.is_empty())
@@ -228,13 +242,57 @@ pub(crate) struct GameflowGameData {
     pub(crate) game_id: Option<u64>,
     pub(crate) is_custom_game: Option<bool>,
     pub(crate) queue: Option<GameflowQueue>,
-    // Keep rosters inside the native sampler. The renderer only needs the local chart target.
+    // Keep raw rosters inside the native sampler.
     #[serde(default, skip_serializing)]
     player_champion_selections: Value,
     #[serde(default, skip_serializing)]
     team_one: Value,
     #[serde(default, skip_serializing)]
     team_two: Value,
+}
+
+impl GameflowGameData {
+    fn lineup(&self, player: Option<&str>) -> Option<Value> {
+        fn present(id: &str) -> bool {
+            !id.trim().is_empty() && id != "00000000-0000-0000-0000-000000000000"
+        }
+        fn champion(member: &Value) -> Option<u64> {
+            member["championId"].as_u64().filter(|n| (1..100_000).contains(n))
+        }
+
+        let picks = self.player_champion_selections.as_array().map_or(&[][..], Vec::as_slice);
+        let mut teams = Vec::new();
+        let mut own = Vec::new();
+        for (side, team) in [&self.team_one, &self.team_two].into_iter().enumerate() {
+            let members = team.as_array().map_or(&[][..], Vec::as_slice);
+            if members.len() > 10 {
+                return None;
+            }
+            let mut ids = Vec::new();
+            for (index, member) in members.iter().enumerate() {
+                let key = member["puuid"].as_str().filter(|id| present(id));
+                if key.is_some() && key == player {
+                    own.push([side, index]);
+                }
+                // Some sessions carry the picks separately. Never join by array order.
+                ids.push(champion(member).or_else(|| {
+                    let id = key?;
+                    let mut matches = picks.iter().filter(|p| p["puuid"].as_str() == Some(id));
+                    let pick = champion(matches.next()?)?;
+                    matches.next().is_none().then_some(pick)
+                }));
+            }
+            teams.push(ids);
+        }
+        if teams.iter().flatten().all(Option::is_none) {
+            return None;
+        }
+        let local = match own.as_slice() {
+            [only] => Some(only),
+            _ => None,
+        };
+        Some(json!({"teams": teams, "local": local}))
+    }
 }
 
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
@@ -1343,6 +1401,49 @@ mod tests {
             assert_eq!(session.is_aram(), aram, "{id:?} / {label}");
             assert_eq!(session.is_hextech_aram(), hextech, "{id:?} / {label}");
         }
+    }
+
+    #[test]
+    fn active_lineup_redacts_players_and_uses_only_unambiguous_picks() {
+        let mut source = json!({"phase":"InProgress","gameData":{
+            "gameId":91, "queue":{"gameMode":"KIWI"},
+            "teamOne":[{"puuid":"one","championId":222,"summonerName":"private"},
+                       {"puuid":"dup"},{"puuid":"00000000-0000-0000-0000-000000000000"}],
+            "teamTwo":[{"puuid":"two","championId":0},{"championId":-1},{"championId":22}],
+            "playerChampionSelections":[{"puuid":"two","championId":103},
+                {"puuid":"one","championId":266},{"puuid":"dup","championId":22},
+                {"puuid":"dup","championId":21},
+                {"puuid":"00000000-0000-0000-0000-000000000000","championId":1}]
+        }});
+        let view = |data: &Value| {
+            let game: GameflowSession = serde_json::from_value(data.clone()).unwrap();
+            game.renderer_view(Some("two"))
+        };
+        assert_eq!(view(&source)["lineup"], json!({
+            "teams":[[222,null,null],[103,null,22]],"local":[1,0]
+        }));
+        assert!(!view(&source).to_string().contains("puuid"));
+        assert!(!view(&source).to_string().contains("private"));
+        source["gameData"]["teamOne"][0]["puuid"] = json!("two");
+        assert!(view(&source)["lineup"]["local"].is_null());
+        for phase in ["ChampSelect","GameStart","WatchInProgress","Reconnect","EndOfGame","Lobby"] {
+            source["phase"] = json!(phase);
+            assert!(view(&source).get("lineup").is_none(), "{phase}");
+        }
+    }
+
+    #[test]
+    fn pending_or_partial_lineups_do_not_invent_opponents_or_local_side() {
+        let render = |members: Value| {
+            let game: GameflowSession = serde_json::from_value(json!({
+                "phase":"InProgress", "gameData":{"teamTwo":members}
+            })).unwrap();
+            game.renderer_view(None)
+        };
+        assert_eq!(render(json!([{"championId":22},{}]))["lineup"],
+            json!({"teams":[[],[22,null]],"local":null}));
+        assert!(render(json!([{"championId":0},{}])).get("lineup").is_none());
+        assert!(render(json!(vec![json!({"championId":22});11])).get("lineup").is_none());
     }
 
     #[test]

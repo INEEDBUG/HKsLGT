@@ -25,7 +25,7 @@ foreach ($name in @('profile-bootstrap.ts', 'league-profile.ts')) {
 $overviewDir = Join-Path $SourceRoot 'src\renderer\src-main-window\views\league-overview'
 New-Item -ItemType Directory -Path $overviewDir -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'backgrounds') -Destination $overviewDir -Recurse
-foreach ($name in @('LeagueArtwork.vue', 'league-appearance.ts', 'skin-art.ts', 'LeagueOverview.vue', 'LeagueRecentMatches.vue', 'LeaguePlayerSearch.vue', 'LeagueUpdateButton.vue', 'league-update.ts')) {
+foreach ($name in @('LeagueArtwork.vue', 'league-appearance.ts', 'skin-art.ts', 'game-phase.ts', 'lineup.ts', 'LiveLineup.vue', 'LeagueOverview.vue', 'LeagueRecentMatches.vue', 'LeaguePlayerSearch.vue', 'LeagueUpdateButton.vue', 'league-update.ts')) {
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $overviewDir
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'installer.nsh') -Destination (Join-Path $SourceRoot 'build\mgs-league-installer.nsh')
@@ -111,6 +111,14 @@ const as = useAppCommonStore()
 provideLeagueAppearance()
 '@
 Update-StandaloneSource (Join-Path $renderer 'components\TabbedPage.vue') 'class="flex items-end border-b' 'class="hk-page-tabs flex items-end border-b'
+Update-StandaloneSource (Join-Path $renderer 'components\TabbedPage.vue') 'class="relative h-0 flex-1' 'class="hk-page-body relative h-0 flex-1'
+Update-StandaloneSource (Join-Path $renderer 'views\player-tabs\components\player-tab\PlayerTab.vue') 'class="mx-auto pt-10 pb-4' 'class="hk-history-content mx-auto pt-10 pb-4'
+Update-StandaloneSource (Join-Path $renderer 'views\automation\components\auto-champ-config\ChampionConfig.vue') 'class="w-full max-w-[980px] min-w-[940px]' 'class="hk-champion-config w-full max-w-[980px] min-w-[940px]'
+Update-StandaloneSource (Join-Path $renderer 'views\automation\components\auto-champ-config\ChampionConfig.vue') 'class="flex max-h-[520px] gap-4' 'class="hk-champion-body flex max-h-[520px] gap-4'
+Update-StandaloneSource 'src\renderer-shared\components\match-preview\MatchPreviewer.vue' 'class="w-210 p-8' 'class="hk-match-preview w-210 p-8'
+Update-StandaloneSource 'src\renderer-shared\components\match-card\MatchCard.vue' 'class="relative w-full min-w-175' 'class="hk-match-card relative w-full min-w-175'
+Update-StandaloneSource 'src\renderer-shared\components\match-card\MatchCardOverview.vue' 'class="transition-width @container relative box-border' 'class="hk-match-summary transition-width @container relative box-border'
+Update-StandaloneSource 'src\renderer-shared\components\match-card\MatchCardDetails.vue' 'class="transition-width @container relative mt-1' 'class="hk-match-details transition-width @container relative mt-1'
 Update-StandaloneSource (Join-Path $renderer 'views\player-tabs\PlayerTabs.vue') 'class="h-full max-w-full"' 'class="hk-history h-full max-w-full"'
 Update-StandaloneSource (Join-Path $renderer 'views\ongoing-game\OngoingGame.vue') '<div class="h-full">' '<div class="hk-game h-full">'
 $mainWindow = 'src\main\shards\window-manager\main-window\window.ts'

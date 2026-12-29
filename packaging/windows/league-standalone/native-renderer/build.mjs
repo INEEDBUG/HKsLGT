@@ -402,8 +402,7 @@ const invitationPending = ref(false)`],
           </div>
         </section>
         <section class="overview-panel">`],
-    ['.quick-row { min-height: var(--hk-row);', `.toolbox-update { background: linear-gradient(#45d4cf,#008a9c); }
-.quick-row { min-height: max(56px, calc(var(--hk-row) * .8));`]
+    ['.quick-row { min-height: var(--hk-row);', '.quick-row { min-height: max(56px, calc(var(--hk-row) * .8));']
   ])
   const resources = join(sourceRoot, 'src/renderer-shared/providers/game-resource/akari.ts')
   const imageComponent = join(sourceRoot, 'src/renderer-shared/components/LcuImage.vue')
@@ -664,6 +663,34 @@ async function saveGameHotkey(shortcut: string | null) {
   // WebView2 maps Electron caption regions to native child windows. Animating
   // the player tab's loading icon in that region can stall the Win32 message pump.
   const mainWindow = `${stagedSourcePrefix}src/renderer/src-main-window`
+  // The native session provides a public champion projection, independent of player lookups.
+  transforms.set(`${stagedSourcePrefix}src/renderer-shared/components/ongoing-game-panel/OngoingGamePanel.vue`, [
+    ['<!-- placeholder panel -->', `<LiveLineup
+      v-else-if="liveLineup && ongoingGame.settings.enabled && ongoingGame.isConnected && !ongoingGame.isSpectating"
+      :key="league.gameflow.session?.gameData?.gameId"
+      :lineup="liveLineup" :english="english"
+    />`],
+    ["const { t } = useTranslation()", `import { useLeagueClientStore } from '@renderer-shared/shards/league-client/store'
+import { useAppCommonStore } from '@renderer-shared/shards/app-common/store'
+import { gamePhaseLabel } from '@main-window/views/league-overview/game-phase'
+import type { NativeLineup } from '@main-window/views/league-overview/lineup'
+import LiveLineup from '@main-window/views/league-overview/LiveLineup.vue'
+
+const { t } = useTranslation()
+const league = useLeagueClientStore()
+const app = useAppCommonStore()
+const liveLineup = computed(() => {
+  const { phase, session } = league.gameflow
+  if (phase !== 'InProgress' || session?.phase !== phase) return null
+  return (session as typeof session & { lineup?: NativeLineup }).lineup
+})
+const english = computed(() => app.settings.locale.startsWith('en'))`],
+    ["{{ t('ongoingGame.panel.noOngoingGame') }}", `<div class="hk-game-status" role="status">
+                <strong>{{ gamePhaseLabel(league.gameflow.phase, english) }}</strong>
+                <p v-if="league.gameflow.phase === 'InProgress'">{{ english ? 'Waiting for the client to share both teams. This view updates automatically.' : '等待客户端提供阵容数据，收到后自动显示。' }}</p>
+                <p v-else>{{ english ? 'Champion roles will appear here during a match.' : '进入对局后，这里会显示双方英雄和职业分布。' }}</p>
+              </div>`]
+  ])
   transforms.set(`${mainWindow}/components/sidebar/SidebarMenu.vue`, [
     [':data-key="item.key"', `:data-key="item.key"
           role="button"
