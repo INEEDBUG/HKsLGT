@@ -1,10 +1,10 @@
 {
   "product": "maxgamestudio-league",
   "channel": "beta",
-  "version": "1.0.1-beta.8",
-  "tag": "league-v1.0.1-beta.8",
-  "url": "https://github.com/INEEDBUG/HKsLGT/releases/download/league-v1.0.1-beta.8/MaxGameStudioLeague_1.0.1-beta.8_x64-setup.exe",
-  "sha256": "bc73f4af11b3db1774ff801649e949505a9b2c271f7dfdeeec114a9bdfdafe8d",
-  "size": 8600351,
-  "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTHZIdDh1OFpNdjdqSXZ6QXpnVi9HNG1TWXFmU1JOSmxSQnQzMnBlNDhtR2NIRnhDc1QzL1dUYnVvRWF0b2dlT0h0TUo2c0Q1TnJMTWVZWGpPbEFmWWliWDB1UUpOSWc0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NTYxOTY1CWZpbGU6TWF4R2FtZVN0dWRpb0xlYWd1ZV8xLjAuMS1iZXRhLjhfeDY0LXNldHVwLmV4ZQpYV3FiaFk5WkNtcFBrNXVna3FPMUYxU1gyNm9lQTNMRDYvMHRGY3ZkQU0rNXcyeEtGU09XWkhpQUhuSUNabmowL3pZaE9mRmRjUDVNbDBhMWJaQi9DZz09Cg=="
+  "version": "1.0.1-beta.9",
+  "tag": "league-v1.0.1-beta.9",
+  "url": "https://github.com/INEEDBUG/HKsLGT/releases/download/league-v1.0.1-beta.9/MaxGameStudioLeague_1.0.1-beta.9_x64-setup.exe",
+  "sha256": "e5a5d1c98e96631dcc273ae20bcb072a43944e418010f23f294417aa8c9d7368",
+  "size": 8596372,
+  "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTHZIdDh1OFpNdjlqU01BTW92MFpZQmU4a3lZTmN4Q1RIOFBZOStsTm42cjY2SUZ0alF3QTN4eHJWTmlWTnVCbGk0OHVrREtRa3IvT2xUMUxHRmhiZktHUmJaSkRRY1FFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NjY4MjM1CWZpbGU6TWF4R2FtZVN0dWRpb0xlYWd1ZV8xLjAuMS1iZXRhLjlfeDY0LXNldHVwLmV4ZQpQb0NKV0xZVm1YdWZwNWlxcGtoTUR2UEhYa3lrMEdiMjNUOXhLUE1xTFJ0SUJmMjlHN3Fick9SZEtqQUpDWjJ0TVNSZjd4WEFPZTRRMHJLaUF5cHpBZz09Cg=="
 }
