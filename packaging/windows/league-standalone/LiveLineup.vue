@@ -218,7 +218,8 @@
                 <small v-if="m.count < player.count">{{ m.count }} {{ english ? 'games' : '场' }}</small>
               </div>
             </div>
-            <p v-if="score">{{ english ? 'Games with complete scoring data' : '可计算 Akari 评分的场次' }} {{ score.count }}/{{ player.count }}</p>
+            <p v-if="score">{{ english ? 'Akari rates recent performance using KDA, damage, participation and other stats. Games scored' :
+              'Akari 根据 KDA、伤害、参团率等评估近期表现。计入评分的场次' }} {{ score.count }}/{{ player.count }}</p>
             <p v-else>{{ english ? 'Scoring requires complete team data.' : '需要完整的双方数据才能计算 Akari 评分。' }}</p>
             <div class="report-tools">
               <strong>{{ english ? 'Match history' : '近期战绩' }} · {{ matches.length }}</strong>
@@ -253,7 +254,7 @@
                 <p>{{ new Date(row.startedAt).toLocaleString(english ? 'en-US' : 'zh-CN') }}</p>
               </div>
               <strong class="line-kda">{{ kda(row) }}</strong>
-              <strong v-if="sheet?.performance?.akariScore">Akari {{ sheet.performance.akariScore.total.toFixed(2) }}</strong>
+              <strong v-if="sheet?.performance?.akariScore">{{ english ? 'Akari match score' : '本场 Akari 评分' }} {{ sheet.performance.akariScore.total.toFixed(2) }}</strong>
             </div>
             <div class="report-grid">
               <div v-for="stat in matchStats" :key="stat.field">

@@ -50,7 +50,7 @@ const playerCardTags = computed(() => {
   if (native.analysis?.highWinRate) choices.splice(1, 0, HIGH_WIN_RATE_TAG)
   const player = native.analysis
   const score = player?.performance?.akariScore
-  if (score) choices.push(AKARI_SCORE_TAG, GREAT_PERFORMANCE_TAG)
+  if (native.expanded && score) choices.push(AKARI_SCORE_TAG, GREAT_PERFORMANCE_TAG)
   if (player?.spells) choices.push(SUSPICIOUS_FLASH_POSITION_TAG)
   // Keep detailed indicators in the player panel. Their popovers must
   // report the actual denominator for that metric, not the whole history.

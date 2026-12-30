@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { resgDisplayProgram } from '../../league-resg/resg-display.ts'
 import { artworkModule, logoComponents, useMitIconImports } from './artwork.mjs'
 import { registerChampionPicker } from './champion-picker.mjs'
-import { MINI_ACTIVITY_MODULE, MINI_CHAMPION_REFERENCE_MODULE, patchNativeMini } from './mini-renderer.mjs'
+import { MINI_ACTIVITY_MODULE, patchNativeMini } from './mini-renderer.mjs'
 
 const IPC_MODULE = 'virtual:mgs-league-native-ipc'
 const IPC_SOURCE = fileURLToPath(new URL('./tauri-ipc.ts', import.meta.url))
@@ -671,7 +671,6 @@ async function saveGameHotkey(shortcut: string | null) {
   const rendererRoot = join(sourceRoot, 'src/renderer')
   const titlebar = `${stagedSourcePrefix}src/renderer/src-main-window/components/titlebar/`
   const miniActivity = join(rendererRoot, 'src-aux-window/native-aux-activity.ts').replaceAll('\\', '/')
-  const miniChampionReference = join(rendererRoot, 'src-aux-window/components/MiniChampionReference.vue').replaceAll('\\', '/')
   const opggHtml = join(sourceRoot, 'src/renderer', WINDOW_ENTRIES.opgg).replaceAll('\\', '/')
   transforms.set(`${opggRoot}/App.vue`, [
     ["import { provideOpgg } from './opgg/context'\n", ''],
@@ -780,13 +779,11 @@ const startNativeDrag = ${dragHandler}`
       if (id === GAME_SHORTCUT_MODULE) return gameShortcut
       if (id === NOTICES_MODULE) return titlebar + 'NativeNotices.vue'
       if (id === MINI_ACTIVITY_MODULE) return miniActivity
-      if (id === MINI_CHAMPION_REFERENCE_MODULE) return miniChampionReference
     },
     load(id) {
       if (id === gameShortcut) return readFileSync(GAME_SHORTCUT_COMPONENT, 'utf8')
       if (id === titlebar + 'NativeNotices.vue') return readFileSync(new URL('./NativeNotices.vue', import.meta.url), 'utf8')
       if (id === miniActivity) return readFileSync(MINI_ACTIVITY, 'utf8')
-      if (id === miniChampionReference) return readFileSync(new URL('./MiniChampionReference.vue', import.meta.url), 'utf8')
       const file = id.split('?', 1)[0].replaceAll('\\', '/')
       if (file.startsWith(stagedSourcePrefix)) return artworkModule(file.slice(stagedSourcePrefix.length))
     },

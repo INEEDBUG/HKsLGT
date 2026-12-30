@@ -2,7 +2,6 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 export const MINI_ACTIVITY_MODULE = 'virtual:mgs-league-mini-activity'
-export const MINI_CHAMPION_REFERENCE_MODULE = 'virtual:mgs-league-mini-champion-reference'
 
 const scopedClient = [
   "import { useLeagueClientStore } from '@renderer-shared/shards/league-client/store'",
@@ -136,12 +135,6 @@ const resources = useGameResourceProvider()`]
         <h2 class="mini-section-title">
           {{ combinedChampions ? (chinese ? '备战席' : 'Bench') : (chinese ? '当前英雄' : 'Current champion') }}
         </h2>
-        <MiniChampionReference
-          :view="view"
-          :champions="lcs.gameData.champions"
-          :can-choose="canChooseCard"
-          :chinese="chinese"
-        />
         <div class="mini-current">
           <span v-if="lcs.champSelect.currentChampion" class="mini-current-name truncate">
             {{ lcs.gameData.championName(lcs.champSelect.currentChampion) }}
@@ -150,8 +143,7 @@ const resources = useGameResourceProvider()`]
     ['      <NDivider vertical />', '      </div>'],
     ["import { NButton, NCard, NDivider, NIcon, NTooltip, useMessage } from 'naive-ui'", "import { NButton, NCard, NIcon, NTooltip, useMessage } from 'naive-ui'"],
     ['v-for="_i of Math.max(10 - combinedChampions.length, 0)"\n          class="size-8 rounded-sm', 'v-for="_i of Math.max(10 - combinedChampions.length, 0)"\n          aria-hidden="true"\n          class="mini-empty-slot size-8 rounded-sm'],
-    [scopedClient[0], `import { useNativeAuxClient, useNativeAuxActivity, useNativeAramBalance } from '${MINI_ACTIVITY_MODULE}'
-import MiniChampionReference from '${MINI_CHAMPION_REFERENCE_MODULE}'`],
+    [scopedClient[0], `import { useNativeAuxClient, useNativeAuxActivity, useNativeAramBalance } from '${MINI_ACTIVITY_MODULE}'`],
     ['const lcs = useLeagueClientStore()', 'const lcs = useNativeAuxClient()\nconst { view, chinese, pending, selectionBlocked, run } = useNativeAuxActivity()\nconst cardBlocked = computed(() => lcs.champSelect.currentChampion ? view.value?.benchSwapActionable !== true : view.value?.firstPickActionId == null)\nuseNativeAramBalance()'],
     ["import { LeagueClientRenderer } from '@renderer-shared/shards/league-client'\n", ''],
     ['const lc = useInstance(LeagueClientRenderer)\n', ''],

@@ -2107,9 +2107,14 @@ pub(super) async fn check(app: &AppHandle) {
           document.querySelector('.recap')?.textContent.includes('Akari')
     })()"#, "on-demand anonymous teams and Rust score for one verified game", || {}).await;
     main.eval("document.querySelector('.report-tools button').click()").unwrap();
-    check_renderer(&main, r#"document.querySelector('.player-report .native-tags')?.textContent.includes('Akari')
-         && document.querySelectorAll('.report-list button').length === 1"#,
-        "show scoring tags in the personal report", || {}).await;
+    check_renderer(&main, r#"(() => {
+        const peer = document.querySelector('.live-lineup .enemy .member')
+        return peer?.querySelector('.card-report') && peer.querySelector('.met-tag') &&
+          !peer.textContent.includes('Akari') &&
+          document.querySelector('.player-report .native-tags')?.textContent.includes('Akari') &&
+          document.querySelectorAll('.report-list button').length === 1
+    })()"#, "keep encounter tags on the card and the score in the personal report", || {}).await;
+    println!("HKSLGT_SCORE_DETAIL_OK: scored opponent has stats and encounter controls without inline score");
     main.eval("document.querySelector('.report-list button').click()").unwrap();
     check_renderer(&main, "!!document.querySelector('.detail-teams')", "reuse a cached match", || {}).await;
     assert_eq!(server.history.requests.lock().unwrap().details, details_before + 1);
