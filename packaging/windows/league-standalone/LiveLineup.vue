@@ -115,8 +115,8 @@
               <span class="roles-label" v-if="cards[member.key].rank">{{ roleText(member) }}</span>
               <span v-if="boardMode && member.score" class="level">Lv. {{ member.score.level }}</span>
               <div v-if="member.spells.length" class="spells">
-                <span v-for="(id, i) in member.spells" :key="i" :title="assetName('summonerSpells',id)">
-                  <LcuImage :src="icon('summonerSpells',id)" :alt="assetName('summonerSpells',id)" />
+                <span v-for="(spell, i) in gear(member.spells, 'spells')" :key="i" :title="spell.alt">
+                  <LcuImage v-bind="spell" />
                 </span>
               </div>
             </div>
@@ -179,8 +179,8 @@
                   </div>
                 </dl>
                 <div class="equipment" :aria-label="english ? 'Items' : '装备'">
-                  <span v-for="(id, i) in member.score.items" :key="i" :title="assetName('items',id)">
-                    <LcuImage :src="icon('items',id)" :alt="assetName('items',id)" />
+                  <span v-for="(item, i) in gear(member.score.items, 'items')" :key="i" :title="item.alt">
+                    <LcuImage v-bind="item" />
                   </span>
                   <small v-if="!member.score.items.length">{{ english ? 'No items' : '暂无装备' }}</small>
                 </div>
@@ -264,8 +264,8 @@
             <template v-for="kind in gearTypes" :key="kind.field">
               <div v-if="focus[kind.field]" class="gear-row">
                 <small>{{ english ? kind.en : kind.cn }}</small>
-                <span v-for="(item, i) in gear(focus,kind.field)" :key="i">
-                  <LcuImage v-if="item.path" :src="item.path" :alt="item.name" class="tiny-icon" />{{ item.name }}
+                <span v-for="(item, i) in gear(focus[kind.field], kind.field)" :key="i">
+                  <LcuImage v-if="item.src || item.fallbackKind" v-bind="item" class="tiny-icon" />{{ item.alt }}
                 </span>
               </div>
             </template>
@@ -285,9 +285,8 @@
                   <td><div><ChampionIcon :champion-id="r.championId" class="tiny-icon" />{{ championName(r.championId) }}</div></td>
                   <td>{{ r.kills ?? '—' }} / {{ r.deaths ?? '—' }} / {{ r.assists ?? '—' }}</td>
                   <td>{{ formatStat(r.damage) }}</td><td>{{ formatStat(r.taken) }}</td><td>{{ formatStat(r.gold) }}</td>
-                  <td><div><span v-for="(item, i) in gear(r,'items')" :key="i" :title="item.name">
-                    <LcuImage v-if="item.path" :src="item.path" :alt="item.name" class="tiny-icon" />
-                    <small v-else>{{ item.name }}</small>
+                  <td><div><span v-for="(item, i) in gear(r.items, 'items')" :key="i" :title="item.alt">
+                    <LcuImage v-bind="item" class="tiny-icon" />
                   </span></div></td>
                 </tr></tbody>
               </table>
@@ -368,13 +367,6 @@ function value(count: number, index: number) {
 }
 function championName(id: number) {
   return client.gameData.champions[id]?.name || '#' + id
-}
-function assetName(type: 'items' | 'summonerSpells', id: number) {
-  return client.gameData[type][id]?.name || '#' + id
-}
-function icon(type: 'items' | 'summonerSpells', id: number) {
-  const path = client.gameData[type][id]?.iconPath
-  return path?.startsWith('/lol-game-data/assets/') ? path : undefined
 }
 
 // Sampling can replace the session object even if the roster has not changed.
@@ -635,18 +627,25 @@ const metrics = computed(() => labels.flatMap(([key, cn, en]) => {
   return [{ key, label: props.english ? en : cn, count: m.count,
     value: key === 'avgKillParticipation' || key.endsWith('OfTeam') ? (m.value * 100).toFixed(1) + '%' : m.value.toFixed(1) }]
 }))
-function gear(r: MatchRow, field: 'items' | 'spells' | 'augments') {
-  return (r[field] ?? []).flatMap(id => {
-    if (!id) return []
-    if (field !== 'augments') {
-      const kind = field === 'items' ? field : 'summonerSpells'
-      return [{ name: assetName(kind, id), path: icon(kind, id) }]
+function gear(ids: MatchRow['items'], field: 'items' | 'spells' | 'augments') {
+  return (ids ?? []).filter((id): id is number => id != null && id > 0).map(id => {
+    if (field === 'augments') {
+      const a = id >= 1001 && id <= 3000 ? client.gameData.augments[id] : undefined
+      const path = a?.id === id ? a.augmentSmallIconPath : undefined
+      return { alt: a?.id === id && a.nameTRA || '#' + id, src: localArtPath(path) }
     }
-    const a = id >= 1001 && id <= 3000 ? client.gameData.augments[id] : undefined
-    const path = a?.id === id ? a.augmentSmallIconPath : undefined
-    return [{ name: a?.id === id && a.nameTRA || '#' + id,
-      path: path?.startsWith('/lol-game-data/assets/') ? path : undefined }]
+    const entry = client.gameData[field === 'items' ? 'items' : 'summonerSpells'][id]
+    const fallbackKind = field === 'items' ? 'item' : 'spell'
+    const name = entry?.name
+    return { alt: name || '#' + id, src: localArtPath(entry?.iconPath), fallbackKind, fallbackId: id,
+      'data-short': name ? name.slice(0, field === 'items' ? 2 : 1) : String(id) } as const
   })
+}
+
+// Client catalogs may omit the leading slash. Keep the asset filename's case.
+function localArtPath(path?: string) {
+  const relative = path?.match(/^\/?lol-game-data\/assets\/(.+)$/i)?.[1]
+  return relative ? '/lol-game-data/assets/' + relative : undefined
 }
 function formatStat(n?: number) { return n == null ? '—' : n.toLocaleString(props.english ? 'en-US' : 'zh-CN') }
 function activeTickets() { return Object.values(profiles.value).flatMap(p => p.ticket ? [p.ticket] : []) }
@@ -839,7 +838,10 @@ button:focus-visible, .member :deep([data-recent]:focus-visible) { outline: 2px 
 .comparison { margin-top: 10px; padding: 12px; }
 .spells span > *, .equipment span > * { width: 100%; height: 100%; border-radius: 5px; display: block; }
 .equipment span { width: min(calc((100% - 18px)/7), 28px); aspect-ratio: 1; }
-.lcu-image-placeholder::before { content: '?'; display: grid; place-items: center; font-size: 12px; }
+.lcu-image-placeholder[data-short]::before {
+  content: attr(data-short); display: grid; place-items: center; height: 100%;
+  color: var(--hk-muted); font-size: 10px; overflow: hidden;
+}
 .score { display: grid; grid-template-columns: repeat(4,1fr); text-align: center; margin: 12px 0; border-block: 1px solid var(--hk-line); padding: 8px 0; }
 dd { font-size: 17px; font-weight: 700; line-height: 24px; }
 .score > div:last-child { border-left: 1px solid var(--hk-line); }

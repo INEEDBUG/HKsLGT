@@ -458,7 +458,7 @@ impl HistoryFixture {
                     "team":team, "rawChampionName":format!("game_character_displayname_{alias}"),
                     "isBot":false, "riotId":if alias == "Katarina" { "SamplePeer#CN1" } else { "" },
                     "level":15,"scores":{"kills":kills,"deaths":4,"assists":18,"creepScore":45},
-                    "items":[{"itemID":3031,"slot":2},{"itemID":3006,"slot":0}]
+                    "items":[{"itemID":3031,"slot":2},{"itemID":3006,"slot":0},{"itemID":6672,"slot":1}]
                 });
                 Some((200, json!([row("CHAOS","Ahri",11),row("ORDER","Katarina",8),row("CHAOS","Ashe",3)])))
             }
@@ -515,7 +515,7 @@ impl HistoryFixture {
             })).collect::<Vec<_>>()))),
             "/lol-game-data/assets/v1/summoner-spells.json" => Some((200, json!([
                 {"id":4,"name":"Flash","iconPath":asset_path(FLASH),"description":"Blink briefly.","summonerLevel":7,"cooldown":300,"gameModes":["ARAM","KIWI"]},
-                {"id":32,"name":"Mark","iconPath":asset_path(MARK),"description":"Mark an opponent.","summonerLevel":1,"cooldown":80,"gameModes":["ARAM","KIWI"]}
+                {"id":32,"name":"Mark","iconPath":asset_path(MARK).trim_start_matches('/'),"description":"Mark an opponent.","summonerLevel":1,"cooldown":80,"gameModes":["ARAM","KIWI"]}
             ]))),
             "/lol-game-data/assets/v1/perks.json" => Some((200, json!([
                 {"id":8005,"name":"Press the Attack","iconPath":asset_path(PERK),"longDesc":"Repeated attacks apply damage.","endOfGameStatDescs":[]}
@@ -1420,6 +1420,35 @@ async fn check_persistent_artwork(app: &AppHandle) {
     assert!(game_data["items"]
         .get(CDN_MISSING_ITEM.to_string())
         .is_none());
+    // Exercise the actual scoreboard with the same local 404s and missing
+    // catalog entry. A populated title or a placeholder is not a decoded icon.
+    {
+        let mut scene = server.scene.lock().unwrap();
+        scene.phase = "InProgress";
+        scene.live_game_data = Some(live_board_fixture());
+    }
+    runtime.sample_fixture(app, &client).await;
+    main.eval("document.querySelector('.menu-item[data-key=ongoing-game]').click()").unwrap();
+    check_renderer(&main, "!!document.querySelector('.live-lineup .read-board')",
+        "open the live roster after viewing history", || {}).await;
+    main.eval("document.querySelector('.live-lineup .read-board').click()").unwrap();
+    check_renderer(&main, r#"(() => {
+        const root = document.querySelector('.live-lineup')
+        const spells = root.querySelectorAll('.mine .spells img')
+        const rows = [...root.querySelectorAll('.equipment')]
+        const loaded = (img, prefix, file) => img?.naturalWidth > 1 &&
+          img.currentSrc.startsWith(prefix) && img.currentSrc.endsWith(file)
+        const remote = 'https://game.gtimg.cn/images/lol/act/img/'
+        const local = 'http://league-art.localhost/lol-game-data/assets/'
+        return spells.length === 2 && loaded(spells[0], remote, '/spell/SummonerFlash.png') &&
+          loaded(spells[1], local, '/Summoner_Mark.png') && rows.length === 3 && rows.every(row => {
+            const icons = row.querySelectorAll('img')
+            return icons.length === 3 && loaded(icons[0], remote, '/item/3006.png') &&
+              loaded(icons[1], remote, '/item/6672.png') && loaded(icons[2], local, '/3031_Marksman_T3_InfinityEdge.png')
+          })
+    })()"#, "scoreboard decodes spells and ordered items from local paths and ID fallbacks", || {}).await;
+    assert_eq!(server.history.requests.lock().unwrap().score_reads, 1);
+    println!("HKSLGT_BOARD_ART_OK: two spells and nine ordered items decoded across both teams");
     assert!(Arc::ptr_eq(&runtime.selected_client().unwrap(), &client));
     assert_eq!(
         server.history.requests.lock().unwrap().local_cdn_failures,
@@ -1436,6 +1465,15 @@ async fn check_persistent_artwork(app: &AppHandle) {
     server.history.end();
     main.destroy()
         .expect("close the isolated CDN regression window");
+}
+
+fn live_board_fixture() -> Value {
+    json!({
+        "gameId": 82, "queue":{"id":2400,"gameMode":"KIWI"},
+        "teamOne":[{"championId":55}],
+        "teamTwo":[{"championId":22,"teamParticipantId":42},{"puuid":PLAYER,"teamParticipantId":42}],
+        "playerChampionSelections":[{"puuid":PLAYER,"championId":103,"spell1Id":4,"spell2Id":32}]
+    })
 }
 
 // A hidden controller can still answer eval calls. Check WebView2 itself on each transition.
@@ -1983,12 +2021,7 @@ pub(super) async fn check(app: &AppHandle) {
     })()"#, "open the live team page").await);
     check_renderer(&main, "!!document.querySelector('.hk-game-status')",
         "waiting for the initial game session", || {}).await;
-    server.scene.lock().unwrap().live_game_data = Some(json!({
-        "gameId": 82, "queue":{"id":2400,"gameMode":"KIWI"},
-        "teamOne":[{"championId":55}],
-        "teamTwo":[{"championId":22,"teamParticipantId":42},{"puuid":PLAYER,"teamParticipantId":42}],
-        "playerChampionSelections":[{"puuid":PLAYER,"championId":103,"spell1Id":4,"spell2Id":32}]
-    }));
+    server.scene.lock().unwrap().live_game_data = Some(live_board_fixture());
     runtime.sample_fixture(app, &client).await;
     check_renderer(&main, r#"(() => {
         const members = document.querySelectorAll('.live-lineup .member')
@@ -2010,7 +2043,11 @@ pub(super) async fn check(app: &AppHandle) {
         const root = document.querySelector('.live-lineup')
         return root.querySelectorAll('.score').length === 3 &&
           root.querySelector('.mine .score dd')?.textContent === '11' &&
-          root.querySelector('.mine .equipment span')?.title === 'Fixture item 3006'
+          root.querySelector('.mine .equipment span')?.title === 'Fixture item 3006' &&
+          root.querySelectorAll('.mine .spells img').length === 2 &&
+          root.querySelectorAll('.equipment img').length === 9 &&
+          [...root.querySelectorAll('.mine .spells img, .equipment img')].every(img =>
+            img.naturalWidth > 1 && img.currentSrc.startsWith('http://league-art.localhost/'))
     })()"#, "join shuffled scores to the right side and render item order", || {}).await;
     assert_eq!(live_reads(), (1, before_rank, before_pages));
     assert_eq!(mastery_reads(), (before_own_mastery, before_peer_mastery),
